@@ -1,0 +1,33 @@
+/target
+**/target
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+
+# Rust
+*.rs.bk
+*.pdb
+.sqlx/
+
+# Android / Gradle
+client/android-game/android/.gradle/
+client/android-game/android/local.properties
+client/android-game/android/.kotlin/
+client/android-game/android/app/build/
+client/android-game/android/build/
+client/android-game/android/app/src/main/jniLibs/**/*.so
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+*.iml
+
+# Logs
+*.log

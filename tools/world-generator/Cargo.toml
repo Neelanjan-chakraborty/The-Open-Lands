@@ -1,0 +1,19 @@
+[package]
+name = "tol-worldgen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "tol-worldgen"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+tol-config.workspace = true
+tol-core.workspace = true
+tol-model.workspace = true

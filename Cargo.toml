@@ -1,0 +1,77 @@
+[workspace]
+resolver = "3"
+members = [
+    "client/android-game",
+    "server/api",
+    "server/world-server",
+    "server/scheduler",
+    "shared/game-core",
+    "shared/game-model",
+    "shared/protocol",
+    "shared/game-config",
+    "tools/world-generator",
+]
+exclude = ["client/android-game/android"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97.1"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+# Internal crates
+tol-model = { path = "shared/game-model" }
+tol-core = { path = "shared/game-core" }
+tol-protocol = { path = "shared/protocol" }
+tol-config = { path = "shared/game-config" }
+tol-world = { path = "server/world-server" }
+
+# Client
+bevy = { version = "0.20.1" }
+
+# Networking / server
+axum = { version = "0.8.9", features = ["macros"] }
+tokio = { version = "1.54.1", features = ["full"] }
+tower = "0.5.3"
+tower-http = { version = "0.7.1", features = [
+    "cors",
+    "limit",
+    "request-id",
+    "trace",
+] }
+tower_governor = "0.8.0"
+sqlx = { version = "0.9.1", default-features = false, features = [
+    "runtime-tokio",
+    "tls-rustls",
+    "postgres",
+    "uuid",
+    "chrono",
+    "migrate",
+    "json",
+    "macros",
+] }
+
+# Serialization / domain
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+uuid = { version = "1.29.3", features = ["v4", "v7", "serde"] }
+chrono = { version = "0.4.45", features = ["serde"] }
+ron = "0.12.3"
+thiserror = "2.0.21"
+
+# Auth
+argon2 = "0.6.0"
+jsonwebtoken = "12.0.0"
+
+# Observability / config / tooling
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
+dotenvy = "0.15.7"
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+
+# Pinned for the real-time battle phase. Bevy 0.20 <-> Lightyear 0.31.
+# Not enabled in Phase 1 because ordinary world interactions use REST/WebSockets.
+lightyear = "0.31.0"

@@ -1,0 +1,17 @@
+[package]
+name = "tol-world"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+chrono.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+tol-config.workspace = true
+tol-core.workspace = true
+tol-model.workspace = true

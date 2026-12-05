@@ -1,0 +1,13 @@
+target
+**/target
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+client/android-game/android/.gradle
+client/android-game/android/app/build
+*.apk
+*.aab
+*.log
+.DS_Store

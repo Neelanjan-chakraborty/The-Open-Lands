@@ -1,0 +1,22 @@
+[package]
+name = "tol-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "the_open_lands"
+crate-type = ["lib", "cdylib"]
+
+[[bin]]
+name = "tol-client"
+path = "src/main.rs"
+
+[dependencies]
+bevy = { workspace = true, features = ["android-game-activity"] }
+tol-config.workspace = true
+tol-core.workspace = true
+tol-model.workspace = true
+tol-protocol.workspace = true
