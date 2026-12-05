@@ -6560,6 +6560,7 @@ dependencies = [
  "tol-world",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

@@ -32,10 +32,9 @@ impl RegisterRequest {
                     "username must be between {MIN_USERNAME_LEN} and {MAX_USERNAME_LEN} characters"
                 ),
             ));
-        } else if !username
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || character == '_' || character == '-')
-        {
+        } else if !username.chars().all(|character| {
+            character.is_ascii_alphanumeric() || character == '_' || character == '-'
+        }) {
             errors.push(FieldError::new(
                 "username",
                 "username may only contain letters, numbers, '_' and '-'",

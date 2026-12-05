@@ -76,10 +76,12 @@ impl WorldService {
         let chunk = hex::chunk_of(coord, self.world.chunk_size);
         let _ = self.chunk(chunk).await?;
 
-        self.load_tile(coord).await?.ok_or(WorldError::TileOutOfBounds {
-            q: coord.q,
-            r: coord.r,
-        })
+        self.load_tile(coord)
+            .await?
+            .ok_or(WorldError::TileOutOfBounds {
+                q: coord.q,
+                r: coord.r,
+            })
     }
 
     async fn load_chunk(&self, chunk: ChunkCoord) -> Result<Option<WorldChunk>, WorldError> {
@@ -250,16 +252,16 @@ struct TileRow {
 
 impl TileRow {
     fn into_model(self, world_id: WorldId) -> Result<WorldTile, WorldError> {
-        let terrain = TerrainType::from_code(self.terrain)
-            .ok_or(WorldError::InvalidTerrain(self.terrain))?;
+        let terrain =
+            TerrainType::from_code(self.terrain).ok_or(WorldError::InvalidTerrain(self.terrain))?;
         let resource = match self.resource {
-            Some(code) => Some(
-                ResourceKind::from_code(code).ok_or(WorldError::InvalidResource(code))?,
-            ),
+            Some(code) => {
+                Some(ResourceKind::from_code(code).ok_or(WorldError::InvalidResource(code))?)
+            }
             None => None,
         };
-        let richness = u8::try_from(self.richness)
-            .map_err(|_| WorldError::InvalidRichness(self.richness))?;
+        let richness =
+            u8::try_from(self.richness).map_err(|_| WorldError::InvalidRichness(self.richness))?;
 
         Ok(WorldTile {
             id: self.id,

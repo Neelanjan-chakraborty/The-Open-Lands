@@ -15,6 +15,10 @@ pub struct AppState {
 impl AppState {
     #[must_use]
     pub fn new(pool: PgPool, config: Arc<AppConfig>, world: WorldService) -> Self {
-        Self { pool, config, world }
+        Self {
+            pool,
+            config,
+            world,
+        }
     }
 }

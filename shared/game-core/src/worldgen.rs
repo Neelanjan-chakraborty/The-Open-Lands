@@ -48,7 +48,9 @@ pub fn generate_tile(config: &WorldConfig, coord: AxialCoord) -> Option<TileGene
     Some(TileGeneration {
         terrain,
         resource,
-        richness: richness.clamp(1, 5).min(if resource.is_some() { 5 } else { 0 }),
+        richness: richness
+            .clamp(1, 5)
+            .min(if resource.is_some() { 5 } else { 0 }),
     })
 }
 
@@ -116,12 +118,7 @@ fn classify_terrain(seed: u64, coord: AxialCoord) -> TerrainType {
 
 fn select_resource(seed: u64, coord: AxialCoord, terrain: TerrainType) -> Option<ResourceKind> {
     let profile = terrain.resource_profile();
-    let roll = hash_unit(
-        seed,
-        i64::from(coord.q),
-        i64::from(coord.r),
-        SALT_RESOURCE,
-    );
+    let roll = hash_unit(seed, i64::from(coord.q), i64::from(coord.r), SALT_RESOURCE);
 
     match (profile.primary, profile.secondary) {
         (Some(primary), Some(secondary)) => {
@@ -300,7 +297,7 @@ mod tests {
     #[test]
     fn world_contains_multiple_terrain_types() {
         let config = config(42);
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = std::collections::HashSet::new();
         for chunk_x in 0..4 {
             for chunk_y in 0..4 {
                 for (_, tile) in generate_chunk(&config, ChunkCoord::new(chunk_x, chunk_y)) {

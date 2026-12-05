@@ -81,14 +81,13 @@ pub fn validate_claim(check: &ClaimCheck) -> Result<(), ClaimRejection> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use uuid::Uuid;
 
     fn check() -> ClaimCheck {
         ClaimCheck {
             terrain: TerrainType::Plains,
             owner: None,
             owner_kingdom: None,
-            player: PlayerId::from_uuid(Uuid::nil()),
+            player: PlayerId::new(),
             player_kingdom: None,
             protected: false,
             adjacent_to_supply: true,
@@ -130,9 +129,6 @@ mod tests {
     #[test]
     fn claim_cost_scales_with_distance() {
         assert_eq!(claim_cost(0), BASE_CLAIM_COST);
-        assert_eq!(
-            claim_cost(3),
-            BASE_CLAIM_COST + 3 * CLAIM_COST_PER_DISTANCE
-        );
+        assert_eq!(claim_cost(3), BASE_CLAIM_COST + 3 * CLAIM_COST_PER_DISTANCE);
     }
 }

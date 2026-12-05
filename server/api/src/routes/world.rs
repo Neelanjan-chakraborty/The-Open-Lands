@@ -4,9 +4,7 @@ use axum::{
 };
 use serde::Deserialize;
 use tol_model::{AxialCoord, ChunkCoord, WorldChunk, WorldTile};
-use tol_protocol::{
-    ChunkBatchResponse, ChunkResponse, FieldError, TileDto, WorldInfoResponse,
-};
+use tol_protocol::{ChunkBatchResponse, ChunkResponse, FieldError, TileDto, WorldInfoResponse};
 use tol_world::WorldError;
 
 use crate::{auth::AuthUser, error::AppError, state::AppState};
@@ -27,10 +25,7 @@ pub struct TileQuery {
     pub r: i32,
 }
 
-pub async fn world_info(
-    State(state): State<AppState>,
-    _user: AuthUser,
-) -> Json<WorldInfoResponse> {
+pub async fn world_info(State(state): State<AppState>, _user: AuthUser) -> Json<WorldInfoResponse> {
     let world = state.world.record();
     Json(WorldInfoResponse {
         world_id: world.world_id(),
@@ -80,10 +75,7 @@ pub async fn tile(
     _user: AuthUser,
     Query(query): Query<TileQuery>,
 ) -> Result<Json<TileDto>, AppError> {
-    let tile = state
-        .world
-        .tile(AxialCoord::new(query.q, query.r))
-        .await?;
+    let tile = state.world.tile(AxialCoord::new(query.q, query.r)).await?;
     Ok(Json(tile_dto(tile)))
 }
 

@@ -51,7 +51,11 @@ pub async fn run() -> anyhow::Result<()> {
         "world ready"
     );
 
-    let state = AppState::new(pool.clone(), Arc::clone(&config), WorldService::new(pool, world));
+    let state = AppState::new(
+        pool.clone(),
+        Arc::clone(&config),
+        WorldService::new(pool, world),
+    );
     let app = routes::router(state);
 
     let listener = tokio::net::TcpListener::bind(config.bind_addr)

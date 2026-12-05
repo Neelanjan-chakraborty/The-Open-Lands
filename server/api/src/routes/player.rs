@@ -1,9 +1,7 @@
 use axum::{Json, extract::State};
 use tol_protocol::PlayerProfile;
 
-use crate::{
-    auth::AuthUser, error::AppError, routes::auth::load_profile, state::AppState,
-};
+use crate::{auth::AuthUser, error::AppError, routes::auth::load_profile, state::AppState};
 
 pub async fn profile(
     State(state): State<AppState>,

@@ -121,11 +121,10 @@ pub async fn login(
 
     let password = request.password;
     let password_hash = user.password_hash;
-    let valid = tokio::task::spawn_blocking(move || {
-        password::verify_password(&password, &password_hash)
-    })
-    .await
-    .map_err(AppError::internal)?;
+    let valid =
+        tokio::task::spawn_blocking(move || password::verify_password(&password, &password_hash))
+            .await
+            .map_err(AppError::internal)?;
 
     if !valid {
         return Err(AppError::InvalidCredentials);

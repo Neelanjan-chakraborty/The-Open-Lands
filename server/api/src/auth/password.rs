@@ -28,10 +28,7 @@ mod tests {
     #[test]
     fn hash_and_verify_roundtrip() {
         let hash = hash_password("correct horse battery staple").unwrap();
-        assert!(verify_password(
-            "correct horse battery staple",
-            &hash
-        ));
+        assert!(verify_password("correct horse battery staple", &hash));
         assert!(!verify_password("wrong password", &hash));
     }
 

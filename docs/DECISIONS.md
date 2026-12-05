@@ -1,0 +1,97 @@
+# Architecture Decisions
+
+## ADR-001: Rust across client, server, and tools
+
+**Decision:** Use Rust for the Bevy client, Axum backend, shared gameplay logic, and offline tools.
+
+**Context:** The project explicitly rejects Unity, Unreal, Firebase, PlayFab, and Photon, and requires a self-hosted stack.
+
+**Consequences:** One language and workspace, shared DTOs and rules, strong correctness guarantees, and a single toolchain. The trade-off is a smaller mobile-game ecosystem and a steeper learning curve for contributors unfamiliar with Rust.
+
+## ADR-002: Bevy 0.20 with GameActivity
+
+**Decision:** Build the Android client with Bevy 0.20.1 and the `android-game-activity` feature, hosted by a Java `GameActivity`.
+
+**Context:** Bevy is the mature Rust game engine, and GameActivity is the current supported Android entry model for Bevy.
+
+**Consequences:** The client is a `cdylib` loaded by the activity. The Gradle project must keep the library name, manifest metadata, and `System.loadLibrary` call in sync. NativeActivity is not used.
+
+## ADR-003: Axum and SQLx
+
+**Decision:** Use Axum 0.8 for HTTP and SQLx 0.9 with PostgreSQL.
+
+**Context:** Both are async-first, integrate cleanly with Tokio, and support compile-time-checked or runtime queries without an ORM.
+
+**Consequences:** Handlers compose as tower services, enabling rate limiting, tracing, CORS, and request IDs. Migrations are embedded. Database access is explicit SQL, which keeps performance predictable and avoids ORM surprises.
+
+## ADR-004: PostgreSQL as the source of truth
+
+**Decision:** Persist all mutable state in PostgreSQL. Use an append-only event and ownership ledger.
+
+**Context:** The world is persistent and shared, and self-hosting must not depend on managed services.
+
+**Consequences:** Strong constraints and transactions, straightforward backups, and one operational dependency. Terrain remains reproducible from the seed; the database stores materialized tiles and mutable state.
+
+## ADR-005: Deterministic, chunk-independent generation
+
+**Decision:** Terrain is a pure function of `(seed, q, r)`, and chunks can be generated independently in any order.
+
+**Context:** The world is large, and clients, servers, and tools must agree without transmitting whole-world data.
+
+**Consequences:** Idempotent materialization, safe retries, cheap untouched frontier, and offline inspection. Any change to noise salts or thresholds changes the world and must be versioned if a live world must be preserved.
+
+## ADR-006: Chunked persistence, not whole-world loads
+
+**Decision:** Generate and persist only requested chunks. Never load the full world into memory.
+
+**Context:** Worlds can be up to 4096 × 4096 cells.
+
+**Consequences:** Memory stays bounded and startup is fast. Batch APIs must be capped, and features that need global scans require SQL aggregates or background jobs rather than in-memory iteration.
+
+## ADR-007: UUID v7 identifiers
+
+**Decision:** Use application-generated UUID v7 for users, players, worlds, kingdoms, and events. Use BIGSERIAL for tiles and ledgers.
+
+**Context:** Time-sortable IDs improve index locality and traceability; PostgreSQL extensions such as `uuid-ossp` are unnecessary.
+
+**Consequences:** IDs are generated in Rust and are sortable by creation time. Tiles use sequence IDs because they are high-volume internal rows and are returned as stable identifiers.
+
+## ADR-008: Argon2id and stateless JWT
+
+**Decision:** Hash passwords with Argon2id. Issue HS256 JWTs containing user and player IDs.
+
+**Context:** Phase I needs a simple, secure authentication surface without a session store.
+
+**Consequences:** Password hashing is CPU-bound and runs on blocking threads. JWTs expire after seven days by default. Stateless tokens cannot be revoked without extra infrastructure; Phase II should add refresh rotation or a denylist before public launch.
+
+## ADR-009: REST for Phase I, Lightyear later
+
+**Decision:** Use HTTP/JSON for world reads and player actions in Phase I. Keep Lightyear pinned for real-time battles.
+
+**Context:** Authentication, profiles, and chunk reads are request/response workloads. Real-time transport adds complexity that is not justified before gameplay exists.
+
+**Consequences:** Simple debugging and caching semantics. Real-time battle transport will be introduced with its own protocol and reconciliation rules; REST remains the authoritative command surface.
+
+## ADR-010: Database values win over environment defaults
+
+**Decision:** `ensure_world` creates the world from configuration only when absent. Existing rows are authoritative.
+
+**Context:** Changing an environment variable must not silently reshape a live persistent world.
+
+**Consequences:** World configuration changes require an explicit migration or administrative operation. Startup logs a warning when environment defaults differ from the stored world.
+
+## ADR-011: Per-IP token bucket at the edge of the API
+
+**Decision:** Rate limit requests with `tower_governor` using a per-second token bucket and burst capacity.
+
+**Context:** Registration and login are expensive and public endpoints are exposed to abuse.
+
+**Consequences:** Cheap protection against bursts. Behind a reverse proxy, peer-IP extraction must be configured correctly or replaced with trusted forwarded-header handling before public deployment.
+
+## ADR-012: Scheduler as a separate process
+
+**Decision:** Run periodic maintenance in a dedicated `tol-scheduler` binary, not inside the API.
+
+**Context:** Ticks should continue independently of request traffic and be restartable.
+
+**Consequences:** One more process to deploy and monitor. Run a single scheduler replica unless ticks are made idempotent and leader-elected. The scheduler shares migrations and world initialization with the API.

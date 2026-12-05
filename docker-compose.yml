@@ -1,0 +1,82 @@
+name: the-open-lands
+
+x-app-environment: &app-environment
+  DATABASE_URL: postgres://${POSTGRES_USER:-tol}:${POSTGRES_PASSWORD:-tol_dev_password}@postgres:5432/${POSTGRES_DB:-tol}
+  JWT_SECRET: ${JWT_SECRET:-dev-only-change-me-0123456789abcdef0123456789abcdef}
+  APP_ENV: ${APP_ENV:-development}
+  RUST_LOG: ${RUST_LOG:-tol_api=info,tol_scheduler=info,tower_http=info,sqlx=warn}
+  WORLD_NAME: ${WORLD_NAME:-The Open Lands}
+  WORLD_SEED: ${WORLD_SEED:-42}
+  WORLD_WIDTH: ${WORLD_WIDTH:-256}
+  WORLD_HEIGHT: ${WORLD_HEIGHT:-256}
+  WORLD_CHUNK_SIZE: ${WORLD_CHUNK_SIZE:-16}
+  CORS_ORIGINS: ${CORS_ORIGINS:-*}
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-tol}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tol_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-tol}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  api:
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+    restart: unless-stopped
+    command: ["tol-api"]
+    environment:
+      <<: *app-environment
+      API_BIND: 0.0.0.0:8080
+      RATE_LIMIT_PER_SECOND: ${RATE_LIMIT_PER_SECOND:-20}
+      RATE_LIMIT_BURST: ${RATE_LIMIT_BURST:-40}
+      JWT_TTL_SECONDS: ${JWT_TTL_SECONDS:-604800}
+    ports:
+      - "${API_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  scheduler:
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+    restart: unless-stopped
+    command: ["tol-scheduler"]
+    environment:
+      <<: *app-environment
+      TICK_INTERVAL_SECONDS: ${TICK_INTERVAL_SECONDS:-30}
+      EVENT_RETENTION_DAYS: ${EVENT_RETENTION_DAYS:-90}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["edge"]
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - api
+
+volumes:
+  postgres-data:
+  caddy-data:
+  caddy-config:

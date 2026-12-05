@@ -17,5 +17,6 @@ sqlx.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+uuid.workspace = true
 tol-config.workspace = true
 tol-world.workspace = true

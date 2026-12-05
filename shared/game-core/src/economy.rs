@@ -12,12 +12,7 @@ use tol_model::ResourceStock;
 /// Negative rates, negative elapsed time, and already-full stores are handled
 /// without panics. A tiny positive elapsed interval may produce zero units.
 #[must_use]
-pub fn accrue(
-    amount: i64,
-    capacity: i64,
-    production_per_hour: i64,
-    elapsed_seconds: i64,
-) -> i64 {
+pub fn accrue(amount: i64, capacity: i64, production_per_hour: i64, elapsed_seconds: i64) -> i64 {
     let amount = amount.max(0).min(capacity.max(0));
     if elapsed_seconds <= 0 || production_per_hour <= 0 || amount >= capacity {
         return amount;

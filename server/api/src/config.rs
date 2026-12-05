@@ -1,8 +1,4 @@
-use std::{
-    env,
-    net::SocketAddr,
-    time::Duration,
-};
+use std::{env, net::SocketAddr, time::Duration};
 
 use anyhow::{Context, bail};
 use tol_config::WorldConfig;

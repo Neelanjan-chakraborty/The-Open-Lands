@@ -7,14 +7,7 @@
 use tol_model::{AxialCoord, ChunkCoord};
 
 /// Neighbour deltas in clockwise order.
-pub const NEIGHBOR_DELTAS: [(i32, i32); 6] = [
-    (1, 0),
-    (1, -1),
-    (0, -1),
-    (-1, 0),
-    (-1, 1),
-    (0, 1),
-];
+pub const NEIGHBOR_DELTAS: [(i32, i32); 6] = [(1, 0), (1, -1), (0, -1), (-1, 0), (-1, 1), (0, 1)];
 
 #[must_use]
 pub fn neighbor(coord: AxialCoord, direction: usize) -> AxialCoord {
@@ -157,7 +150,10 @@ mod tests {
     #[test]
     fn ring_has_six_times_radius_tiles() {
         for radius in 1..=6 {
-            assert_eq!(ring(AxialCoord::new(0, 0), radius).len(), (6 * radius) as usize);
+            assert_eq!(
+                ring(AxialCoord::new(0, 0), radius).len(),
+                (6 * radius) as usize
+            );
         }
     }
 

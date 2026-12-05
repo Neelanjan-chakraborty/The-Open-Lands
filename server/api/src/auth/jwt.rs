@@ -1,8 +1,6 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, TimeDelta, Utc};
-use jsonwebtoken::{
-    DecodingKey, EncodingKey, Header, Validation, decode, encode,
-};
+use jsonwebtoken::{DecodingKey, EncodingKey, Header, Validation, decode, encode};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -36,19 +34,19 @@ pub fn issue(
         jti: Uuid::now_v7(),
     };
 
-    let key = EncodingKey::from_secret(secret.as_bytes())
-        .context("invalid JWT signing secret")?;
-    let token = encode(&Header::default(), &claims, &key)
-        .context("failed to issue access token")?;
+    let key = EncodingKey::from_secret(secret.as_bytes()).context("invalid JWT signing secret")?;
+    let token =
+        encode(&Header::default(), &claims, &key).context("failed to issue access token")?;
 
     Ok((token, expires_at))
 }
 
 pub fn decode_claims(secret: &str, token: &str) -> Result<Claims, AppError> {
-    let mut validation = Validation::default();
-    validation.leeway = 30;
-    let key = DecodingKey::from_secret(secret.as_bytes())
-        .map_err(|_| AppError::Unauthorized)?;
+    let validation = Validation {
+        leeway: 30,
+        ..Default::default()
+    };
+    let key = DecodingKey::from_secret(secret.as_bytes()).map_err(|_| AppError::Unauthorized)?;
     decode::<Claims>(token, &key, &validation)
         .map(|data| data.claims)
         .map_err(|_| AppError::Unauthorized)
@@ -70,8 +68,7 @@ mod tests {
         )
         .unwrap();
 
-        let claims =
-            decode_claims("a-secret-that-is-long-enough-for-tests", &token).unwrap();
+        let claims = decode_claims("a-secret-that-is-long-enough-for-tests", &token).unwrap();
         assert_eq!(claims.sub, user_id);
         assert_eq!(claims.pid, player_id);
     }
