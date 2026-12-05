@@ -19,6 +19,7 @@ use crate::{config::AppConfig, state::AppState};
 pub mod auth;
 pub mod health;
 pub mod player;
+pub mod territory;
 pub mod world;
 
 pub fn router(state: AppState) -> Router {
@@ -55,6 +56,11 @@ fn api_routes() -> Router<AppState> {
         .route("/auth/register", post(auth::register))
         .route("/auth/login", post(auth::login))
         .route("/player/profile", get(player::profile))
+        .route("/player/resources", get(territory::resources))
+        .route("/settlements", post(territory::found_settlement))
+        .route("/settlements/me", get(territory::my_settlement))
+        .route("/territory", get(territory::territory))
+        .route("/territory/claims", post(territory::claim_tile))
         .route("/world", get(world::world_info))
         .route("/world/chunks", get(world::chunks))
         .route("/world/tiles", get(world::tile))

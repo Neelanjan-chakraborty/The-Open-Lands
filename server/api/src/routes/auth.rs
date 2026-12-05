@@ -1,7 +1,7 @@
 use axum::{Json, extract::State};
 use chrono::{DateTime, Utc};
 use sqlx::{FromRow, PgPool};
-use tol_model::{PlayerId, UserId, WorldId};
+use tol_model::{PlayerId, ResourceKind, UserId, WorldId};
 use tol_protocol::{AuthResponse, LoginRequest, PlayerProfile, RegisterRequest};
 use uuid::Uuid;
 
@@ -67,6 +67,26 @@ pub async fn register(
     .execute(&mut *transaction)
     .await
     .map_err(AppError::internal)?;
+
+    for kind in ResourceKind::ALL {
+        let stock = state.config.economy.starting_resources.get(kind);
+        sqlx::query(
+            r#"
+            INSERT INTO player_resources
+                (player_id, world_id, resource, amount, capacity, production_per_hour)
+            VALUES ($1, $2, $3, $4, $5, $6)
+            "#,
+        )
+        .bind(player_id)
+        .bind(world_id)
+        .bind(kind.code())
+        .bind(stock.amount)
+        .bind(stock.capacity)
+        .bind(stock.production_per_hour)
+        .execute(&mut *transaction)
+        .await
+        .map_err(AppError::internal)?;
+    }
 
     sqlx::query(
         r#"

@@ -6,11 +6,13 @@
 pub mod ids;
 pub mod player;
 pub mod resources;
+pub mod settlement;
 pub mod terrain;
 pub mod world;
 
 pub use ids::{AllianceId, KingdomId, PlayerId, SettlementId, UserId, WorldId};
 pub use player::Player;
 pub use resources::{ResourceInventory, ResourceKind, ResourceStock};
+pub use settlement::Settlement;
 pub use terrain::{TerrainResourceProfile, TerrainType};
 pub use world::{AxialCoord, ChunkCoord, World, WorldChunk, WorldTile};

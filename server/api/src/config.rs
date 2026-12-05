@@ -1,7 +1,7 @@
 use std::{env, net::SocketAddr, time::Duration};
 
 use anyhow::{Context, bail};
-use tol_config::WorldConfig;
+use tol_config::{EconomyConfig, ProtectionConfig, WorldConfig};
 
 #[derive(Debug, Clone)]
 pub struct AppConfig {
@@ -12,6 +12,8 @@ pub struct AppConfig {
     pub jwt_ttl: Duration,
     pub world_name: String,
     pub world: WorldConfig,
+    pub economy: EconomyConfig,
+    pub protection: ProtectionConfig,
     pub cors_origins: Vec<String>,
     pub rate_limit_per_second: u64,
     pub rate_limit_burst: u32,
@@ -46,6 +48,14 @@ impl AppConfig {
         world
             .validate()
             .context("invalid world configuration from environment")?;
+        let economy = EconomyConfig::default();
+        let protection = ProtectionConfig::default();
+        economy
+            .validate()
+            .context("invalid economy configuration")?;
+        protection
+            .validate()
+            .context("invalid protection configuration")?;
 
         let cors_origins = env::var("CORS_ORIGINS")
             .unwrap_or_else(|_| "*".to_string())
@@ -63,6 +73,8 @@ impl AppConfig {
             jwt_ttl: Duration::from_secs(parse_env("JWT_TTL_SECONDS", 7 * 24 * 60 * 60_i64)? as u64),
             world_name: env::var("WORLD_NAME").unwrap_or_else(|_| "The Open Lands".to_string()),
             world,
+            economy,
+            protection,
             cors_origins,
             rate_limit_per_second: parse_env("RATE_LIMIT_PER_SECOND", 20_u64)?,
             rate_limit_burst: parse_env("RATE_LIMIT_BURST", 40_u32)?,

@@ -109,7 +109,9 @@ Terrain content is deterministic from the seed. These columns act as a durable c
 
 ### `territory_ownership`
 
-Append-only claim ledger. The current owner is also denormalized onto `world_tiles` for fast map queries.
+Append-only claim ledger. The current owner is also denormalized onto `world_tiles` for fast map queries. Settlement grants and claims append a row in the same transaction that updates `world_tiles`.
+
+A partial unique index (`tile_id WHERE released_at IS NULL`) enforces one current owner per tile while allowing historical rows.
 
 | Column | Notes |
 | --- | --- |
@@ -120,10 +122,41 @@ Append-only claim ledger. The current owner is also denormalized onto `world_til
 | `kingdom_id` UUID NULL | Optional kingdom claim |
 | `acquired_at` TIMESTAMPTZ | Claim time |
 | `released_at` TIMESTAMPTZ NULL | Release time |
-| `claim_reason` TEXT | Default `claim` |
-| UNIQUE `tile_id` | Initially immediate, deferrable |
+| `claim_reason` TEXT | `settlement` or `claim` |
+| Current owner | Partial unique `(tile_id) WHERE released_at IS NULL` |
 
-Future claim transactions must update `world_tiles` and append a ledger row in the same transaction.
+Claim transactions lock the target tile row, validate terrain/ownership/protection/adjacency/supply distance, deduct gold, update `world_tiles`, append the ledger row, and record a `territory.claimed` event in one transaction.
+
+### `settlements`
+
+The player's capital. Phase 2 allows one settlement per player.
+
+| Column | Notes |
+| --- | --- |
+| `id` UUID PK | Settlement identifier |
+| `world_id` UUID FK | Cascades on world delete |
+| `player_id` UUID FK UNIQUE | Cascades with the player |
+| `tile_id` BIGINT FK UNIQUE | The settlement tile |
+| `name` TEXT | 1–32 characters after protocol validation |
+| `level` INTEGER | Starts at 1 |
+| `founded_at` TIMESTAMPTZ | Founding time |
+
+Founding also grants and protects the surrounding claimable tiles and inserts their ledger rows.
+
+### `player_resources`
+
+One row per player and resource kind.
+
+| Column | Notes |
+| --- | --- |
+| `player_id`, `resource` | Composite primary key |
+| `world_id` UUID FK | World scope |
+| `amount` BIGINT | Non-negative stock |
+| `capacity` BIGINT | Positive storage cap |
+| `production_per_hour` BIGINT | Non-negative rate; zero until Phase 3 production |
+| `updated_at` TIMESTAMPTZ | Last mutation |
+
+Registration inserts the configured starting inventory. Reads heal missing rows from configuration. Claims deduct gold with a conditional `UPDATE ... WHERE amount >= cost`, so concurrent claims cannot overspend.
 
 ## Read patterns
 
@@ -131,6 +164,8 @@ Future claim transactions must update `world_tiles` and append a ledger row in t
 - One tile: select by `(world_id, q, r)`.
 - Batch: the API loops chunk coordinates and skips out-of-bounds chunks.
 - Materialization: insert the chunk marker, bulk insert tiles with `ON CONFLICT DO NOTHING`, read back, verify the expected tile count, commit.
+- Settlement founding: materialize the surrounding chunks, lock the region, validate spacing/ownership, insert the settlement, grant protected tiles, append ledger rows and an event.
+- Territory: select `world_tiles WHERE owner_player_id = $1 ORDER BY q, r`.
 
 ## Backup and retention
 

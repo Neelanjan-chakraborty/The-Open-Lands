@@ -106,15 +106,18 @@ Implemented now:
 
 - Persistent world registry and deterministic terrain.
 - Chunk materialization and tile reads.
-- Account creation, login, and player profile.
-- Scheduler for protection expiry and event retention.
+- Account creation, login, player profile, and starting resources.
+- Settlement founding with server-selected or explicit locations.
+- Protected starting territory and adjacent tile claims paid in gold.
+- Append-only ownership ledger and gameplay events.
+- Scheduler for protection expiry, counts, and event retention.
 - Client title scene and hex backdrop.
 
 Not yet implemented:
 
-- Starting settlements and initial territory grants.
-- Claims, buildings, production, and collection.
+- Resource production, buildings, construction queues, and collection.
+- Population, happiness, and storage overflow.
 - Armies, combat, alliances, chat, and leaderboards.
-- Client authentication and live map streaming.
+- Client authentication, map interaction, and live streaming.
 
-Phase II begins with settlement founding and claims because they unlock every other system.
+Phase III begins with production and buildings, turning owned territory into an economy that can support armies.

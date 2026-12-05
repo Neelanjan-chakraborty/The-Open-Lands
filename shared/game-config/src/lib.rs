@@ -127,7 +127,7 @@ impl Default for EconomyConfig {
                 food: ResourceStock::new(250, 1_000, 0),
                 wood: ResourceStock::new(250, 1_000, 0),
                 stone: ResourceStock::new(120, 1_000, 0),
-                gold: ResourceStock::new(60, 1_000, 0),
+                gold: ResourceStock::new(250, 1_000, 0),
             },
             base_storage_capacity: 1_000,
             starting_workers: 1,

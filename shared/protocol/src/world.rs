@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use tol_model::{KingdomId, PlayerId, ResourceKind, TerrainType, WorldId};
+use tol_model::{KingdomId, PlayerId, ResourceKind, TerrainType, WorldId, WorldTile};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorldInfoResponse {
@@ -25,6 +25,24 @@ pub struct TileDto {
     pub kingdom_id: Option<KingdomId>,
     pub explored: bool,
     pub protected_until: Option<DateTime<Utc>>,
+}
+
+impl TileDto {
+    #[must_use]
+    pub fn from_tile(tile: WorldTile) -> Self {
+        Self {
+            tile_id: tile.id,
+            q: tile.q,
+            r: tile.r,
+            terrain: tile.terrain,
+            resource: tile.resource,
+            richness: tile.richness,
+            owner_player_id: tile.owner_player_id,
+            kingdom_id: tile.kingdom_id,
+            explored: tile.explored,
+            protected_until: tile.protected_until,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

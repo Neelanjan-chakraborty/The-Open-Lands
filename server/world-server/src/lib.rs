@@ -8,9 +8,9 @@ mod error;
 mod record;
 mod service;
 
-pub use error::WorldError;
+pub use error::{TerritoryError, WorldError};
 pub use record::WorldRecord;
-pub use service::WorldService;
+pub use service::{ClaimOutcome, FoundSettlementOutcome, WorldService};
 
 use sqlx::PgPool;
 use tol_config::WorldConfig;

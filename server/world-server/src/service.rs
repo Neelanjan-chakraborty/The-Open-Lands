@@ -1,14 +1,16 @@
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
-use sqlx::{FromRow, PgPool, Postgres, QueryBuilder};
+use sqlx::{FromRow, PgPool, Postgres, QueryBuilder, Transaction};
 use tol_config::WorldConfig;
-use tol_core::{hex, worldgen};
+use tol_core::{hex, rules, worldgen};
 use tol_model::{
-    AxialCoord, ChunkCoord, KingdomId, PlayerId, ResourceKind, TerrainType, WorldChunk, WorldId,
-    WorldTile,
+    AxialCoord, ChunkCoord, KingdomId, PlayerId, ResourceKind, Settlement, SettlementId,
+    TerrainType, WorldChunk, WorldId, WorldTile,
 };
 use uuid::Uuid;
 
-use crate::{WorldError, WorldRecord};
+use crate::{TerritoryError, WorldError, WorldRecord};
 
 #[derive(Debug, Clone)]
 pub struct WorldService {
@@ -229,6 +231,523 @@ impl WorldService {
             generated_at,
             tiles,
         })
+    }
+
+    /// Found a settlement and grant its starting territory.
+    pub async fn found_settlement(
+        &self,
+        player_id: PlayerId,
+        name: String,
+        requested: Option<AxialCoord>,
+        protected_until: DateTime<Utc>,
+    ) -> Result<FoundSettlementOutcome, TerritoryError> {
+        let config = self.config();
+        let coord = match requested {
+            Some(coord) => {
+                let tile = worldgen::generate_tile(&config, coord)
+                    .ok_or(TerritoryError::InvalidLocation)?;
+                if !tile.terrain.is_claimable() {
+                    return Err(TerritoryError::Water);
+                }
+                coord
+            }
+            None => self.choose_spawn().await?,
+        };
+
+        self.materialize_region(coord, rules::STARTING_TERRITORY_RADIUS)
+            .await?;
+
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("settlement:{}", self.world.id))
+            .execute(&mut *transaction)
+            .await?;
+
+        let existing: Option<(Uuid,)> =
+            sqlx::query_as("SELECT id FROM settlements WHERE player_id = $1")
+                .bind(player_id.as_uuid())
+                .fetch_optional(&mut *transaction)
+                .await?;
+        if existing.is_some() {
+            return Err(TerritoryError::AlreadySettled);
+        }
+
+        let settlement_coords = self.settlement_coords(&mut transaction).await?;
+        let nearest = settlement_coords
+            .iter()
+            .map(|other| hex::distance(coord, *other))
+            .min();
+        let generated =
+            worldgen::generate_tile(&config, coord).ok_or(TerritoryError::InvalidLocation)?;
+        rules::validate_settlement(&rules::SettlementCheck {
+            in_bounds: true,
+            terrain: generated.terrain,
+            occupied: false,
+            nearest_settlement_distance: nearest,
+        })
+        .map_err(|rejection| match rejection {
+            rules::SettlementRejection::TooClose => TerritoryError::TooClose,
+            rules::SettlementRejection::Water => TerritoryError::Water,
+            rules::SettlementRejection::Occupied => TerritoryError::Occupied,
+            rules::SettlementRejection::OutOfBounds => TerritoryError::InvalidLocation,
+        })?;
+
+        let target = self.load_tile_for_update(&mut transaction, coord).await?;
+        if target.owner_player_id.is_some() {
+            return Err(TerritoryError::Occupied);
+        }
+
+        let mut granted_tiles = Vec::new();
+        let mut settlement_tile_id = None;
+        for tile_coord in hex::spiral(coord, rules::STARTING_TERRITORY_RADIUS) {
+            if !worldgen::contains(&config, tile_coord) {
+                continue;
+            }
+            let row = self
+                .load_tile_for_update(&mut transaction, tile_coord)
+                .await?;
+            if row.owner_player_id.is_some() {
+                return Err(TerritoryError::TerritoryOverlap);
+            }
+            if tile_coord == coord {
+                settlement_tile_id = Some(row.id);
+            }
+            let tile = row.into_model(self.world.world_id())?;
+            if tile.terrain.is_claimable() {
+                granted_tiles.push(tile);
+            }
+        }
+        let tile_id = settlement_tile_id.ok_or(TerritoryError::InvalidLocation)?;
+
+        let settlement_id = SettlementId::new();
+        let (founded_at,): (DateTime<Utc>,) = sqlx::query_as(
+            r#"
+            INSERT INTO settlements (id, world_id, player_id, tile_id, name)
+            VALUES ($1, $2, $3, $4, $5)
+            RETURNING founded_at
+            "#,
+        )
+        .bind(settlement_id.as_uuid())
+        .bind(self.world.id)
+        .bind(player_id.as_uuid())
+        .bind(tile_id)
+        .bind(&name)
+        .fetch_one(&mut *transaction)
+        .await?;
+
+        for tile in &granted_tiles {
+            sqlx::query(
+                r#"
+                UPDATE world_tiles
+                SET owner_player_id = $1, protected_until = $2, explored = TRUE
+                WHERE id = $3 AND owner_player_id IS NULL
+                "#,
+            )
+            .bind(player_id.as_uuid())
+            .bind(protected_until)
+            .bind(tile.id)
+            .execute(&mut *transaction)
+            .await?;
+
+            sqlx::query(
+                r#"
+                INSERT INTO territory_ownership
+                    (world_id, tile_id, player_id, claim_reason)
+                VALUES ($1, $2, $3, 'settlement')
+                "#,
+            )
+            .bind(self.world.id)
+            .bind(tile.id)
+            .bind(player_id.as_uuid())
+            .execute(&mut *transaction)
+            .await?;
+        }
+
+        sqlx::query(
+            r#"
+            INSERT INTO game_events (world_id, player_id, event_type, payload)
+            VALUES ($1, $2, 'settlement.founded', $3)
+            "#,
+        )
+        .bind(self.world.id)
+        .bind(player_id.as_uuid())
+        .bind(serde_json::json!({
+            "settlement_id": settlement_id,
+            "name": name,
+            "q": coord.q,
+            "r": coord.r,
+            "granted_tiles": granted_tiles.len(),
+        }))
+        .execute(&mut *transaction)
+        .await?;
+
+        transaction.commit().await?;
+
+        for tile in &mut granted_tiles {
+            tile.owner_player_id = Some(player_id);
+            tile.protected_until = Some(protected_until);
+        }
+
+        Ok(FoundSettlementOutcome {
+            settlement: Settlement {
+                id: settlement_id,
+                world_id: self.world.world_id(),
+                player_id,
+                tile_id,
+                name,
+                level: 1,
+                coord,
+                founded_at,
+            },
+            granted_tiles,
+            protected_until,
+        })
+    }
+
+    /// Claim a single tile adjacent to the player's supplied territory.
+    pub async fn claim_tile(
+        &self,
+        player_id: PlayerId,
+        coord: AxialCoord,
+    ) -> Result<ClaimOutcome, TerritoryError> {
+        if !worldgen::contains(&self.config(), coord) {
+            return Err(TerritoryError::InvalidLocation);
+        }
+        let tile = self.tile(coord).await?;
+        if !tile.terrain.is_claimable() {
+            return Err(TerritoryError::Water);
+        }
+
+        let mut transaction = self.pool.begin().await?;
+        let settlement_coords = self.settlement_coords(&mut transaction).await?;
+        if settlement_coords.is_empty() {
+            return Err(TerritoryError::NoSupplyConnection);
+        }
+        let distance = settlement_coords
+            .iter()
+            .map(|settlement| hex::distance(coord, *settlement))
+            .min()
+            .unwrap_or(i32::MAX);
+        if distance > rules::DEFAULT_MAX_SUPPLY_DISTANCE {
+            return Err(TerritoryError::TooFarFromSupply);
+        }
+
+        let target = self.load_tile_for_update(&mut transaction, coord).await?;
+        if target.owner_player_id.is_some() {
+            return Err(TerritoryError::AlreadyOwned);
+        }
+        if target
+            .protected_until
+            .is_some_and(|until| until > Utc::now())
+        {
+            return Err(TerritoryError::Protected);
+        }
+
+        if !self
+            .has_supply_adjacent(&mut transaction, player_id, coord)
+            .await?
+        {
+            return Err(TerritoryError::NoSupplyConnection);
+        }
+
+        let cost = rules::claim_cost((distance - 1).max(0));
+        let gold_remaining: Option<(i64,)> = sqlx::query_as(
+            r#"
+            UPDATE player_resources
+            SET amount = amount - $2, updated_at = now()
+            WHERE player_id = $1 AND resource = $3 AND amount >= $2
+            RETURNING amount
+            "#,
+        )
+        .bind(player_id.as_uuid())
+        .bind(cost)
+        .bind(ResourceKind::Gold.code())
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let Some((gold_remaining,)) = gold_remaining else {
+            return Err(TerritoryError::InsufficientGold);
+        };
+
+        sqlx::query(
+            r#"
+            UPDATE world_tiles
+            SET owner_player_id = $1, protected_until = NULL, explored = TRUE
+            WHERE id = $2
+            "#,
+        )
+        .bind(player_id.as_uuid())
+        .bind(target.id)
+        .execute(&mut *transaction)
+        .await?;
+
+        sqlx::query(
+            r#"
+            INSERT INTO territory_ownership
+                (world_id, tile_id, player_id, claim_reason)
+            VALUES ($1, $2, $3, 'claim')
+            "#,
+        )
+        .bind(self.world.id)
+        .bind(target.id)
+        .bind(player_id.as_uuid())
+        .execute(&mut *transaction)
+        .await?;
+
+        sqlx::query(
+            r#"
+            INSERT INTO game_events (world_id, player_id, event_type, payload)
+            VALUES ($1, $2, 'territory.claimed', $3)
+            "#,
+        )
+        .bind(self.world.id)
+        .bind(player_id.as_uuid())
+        .bind(serde_json::json!({
+            "tile_id": target.id,
+            "q": coord.q,
+            "r": coord.r,
+            "cost": cost,
+            "distance_from_supply": distance,
+            "gold_remaining": gold_remaining,
+        }))
+        .execute(&mut *transaction)
+        .await?;
+
+        transaction.commit().await?;
+
+        let mut claimed = target.into_model(self.world.world_id())?;
+        claimed.owner_player_id = Some(player_id);
+        claimed.protected_until = None;
+
+        Ok(ClaimOutcome {
+            tile: claimed,
+            gold_spent: cost,
+            gold_remaining,
+            distance_from_supply: distance,
+        })
+    }
+
+    /// The player's capital, if founded.
+    pub async fn settlement(
+        &self,
+        player_id: PlayerId,
+    ) -> Result<Option<Settlement>, TerritoryError> {
+        let row = sqlx::query_as::<_, SettlementRow>(
+            r#"
+            SELECT s.id, s.world_id, s.player_id, s.tile_id, s.name, s.level,
+                   s.founded_at, t.q, t.r
+            FROM settlements s
+            JOIN world_tiles t ON t.id = s.tile_id
+            WHERE s.player_id = $1
+            "#,
+        )
+        .bind(player_id.as_uuid())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(SettlementRow::into_model))
+    }
+
+    /// Every tile currently owned by the player, ordered by coordinate.
+    pub async fn territory(&self, player_id: PlayerId) -> Result<Vec<WorldTile>, TerritoryError> {
+        let rows = sqlx::query_as::<_, TileRow>(
+            r#"
+            SELECT id, q, r, chunk_x, chunk_y, terrain, resource, richness,
+                   owner_player_id, kingdom_id, explored, protected_until
+            FROM world_tiles
+            WHERE world_id = $1 AND owner_player_id = $2
+            ORDER BY q, r
+            "#,
+        )
+        .bind(self.world.id)
+        .bind(player_id.as_uuid())
+        .fetch_all(&self.pool)
+        .await?;
+
+        let world_id = self.world.world_id();
+        rows.into_iter()
+            .map(|row| row.into_model(world_id).map_err(TerritoryError::from))
+            .collect()
+    }
+
+    async fn choose_spawn(&self) -> Result<AxialCoord, TerritoryError> {
+        let config = self.config();
+        let existing: Vec<(i32, i32)> = sqlx::query_as(
+            r#"
+            SELECT t.q, t.r
+            FROM settlements s
+            JOIN world_tiles t ON t.id = s.tile_id
+            WHERE s.world_id = $1
+            "#,
+        )
+        .bind(self.world.id)
+        .fetch_all(&self.pool)
+        .await?;
+        let existing = existing
+            .into_iter()
+            .map(|(q, r)| AxialCoord::new(q, r))
+            .collect::<Vec<_>>();
+
+        let max_radius = config.width.max(config.height).min(256);
+        for coord in hex::spiral(AxialCoord::new(0, 0), max_radius) {
+            let roomy = hex::spiral(coord, rules::STARTING_TERRITORY_RADIUS)
+                .into_iter()
+                .all(|tile_coord| {
+                    worldgen::generate_tile(&config, tile_coord)
+                        .is_some_and(|tile| tile.terrain.is_claimable())
+                });
+            if !roomy {
+                continue;
+            }
+            let nearest = existing
+                .iter()
+                .map(|other| hex::distance(coord, *other))
+                .min();
+            if nearest.is_none_or(|distance| distance >= rules::MIN_SETTLEMENT_SPACING) {
+                return Ok(coord);
+            }
+        }
+
+        Err(TerritoryError::InvalidLocation)
+    }
+
+    async fn materialize_region(
+        &self,
+        center: AxialCoord,
+        radius: i32,
+    ) -> Result<(), TerritoryError> {
+        let config = self.config();
+        let mut chunks = HashSet::new();
+        for coord in hex::spiral(center, radius) {
+            if worldgen::contains(&config, coord) {
+                chunks.insert(hex::chunk_of(coord, config.chunk_size));
+            }
+        }
+        for chunk in chunks {
+            self.chunk(chunk).await?;
+        }
+        Ok(())
+    }
+
+    async fn settlement_coords(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+    ) -> Result<Vec<AxialCoord>, TerritoryError> {
+        let rows: Vec<(i32, i32)> = sqlx::query_as(
+            r#"
+            SELECT t.q, t.r
+            FROM settlements s
+            JOIN world_tiles t ON t.id = s.tile_id
+            WHERE s.world_id = $1
+            "#,
+        )
+        .bind(self.world.id)
+        .fetch_all(&mut **transaction)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(q, r)| AxialCoord::new(q, r))
+            .collect())
+    }
+
+    async fn load_tile_for_update(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        coord: AxialCoord,
+    ) -> Result<TileRow, TerritoryError> {
+        let row = sqlx::query_as::<_, TileRow>(
+            r#"
+            SELECT id, q, r, chunk_x, chunk_y, terrain, resource, richness,
+                   owner_player_id, kingdom_id, explored, protected_until
+            FROM world_tiles
+            WHERE world_id = $1 AND q = $2 AND r = $3
+            FOR UPDATE
+            "#,
+        )
+        .bind(self.world.id)
+        .bind(coord.q)
+        .bind(coord.r)
+        .fetch_optional(&mut **transaction)
+        .await?;
+        row.ok_or(TerritoryError::InvalidLocation)
+    }
+
+    async fn has_supply_adjacent(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        player_id: PlayerId,
+        coord: AxialCoord,
+    ) -> Result<bool, TerritoryError> {
+        let neighbors = hex::neighbors(coord);
+        let exists: (bool,) = sqlx::query_as(
+            r#"
+            SELECT EXISTS (
+                SELECT 1
+                FROM world_tiles
+                WHERE world_id = $1
+                  AND owner_player_id = $2
+                  AND (q, r) IN (($3, $4), ($5, $6), ($7, $8), ($9, $10), ($11, $12), ($13, $14))
+            )
+            "#,
+        )
+        .bind(self.world.id)
+        .bind(player_id.as_uuid())
+        .bind(neighbors[0].q)
+        .bind(neighbors[0].r)
+        .bind(neighbors[1].q)
+        .bind(neighbors[1].r)
+        .bind(neighbors[2].q)
+        .bind(neighbors[2].r)
+        .bind(neighbors[3].q)
+        .bind(neighbors[3].r)
+        .bind(neighbors[4].q)
+        .bind(neighbors[4].r)
+        .bind(neighbors[5].q)
+        .bind(neighbors[5].r)
+        .fetch_one(&mut **transaction)
+        .await?;
+        Ok(exists.0)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct FoundSettlementOutcome {
+    pub settlement: Settlement,
+    pub granted_tiles: Vec<WorldTile>,
+    pub protected_until: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClaimOutcome {
+    pub tile: WorldTile,
+    pub gold_spent: i64,
+    pub gold_remaining: i64,
+    pub distance_from_supply: i32,
+}
+
+#[derive(Debug, FromRow)]
+struct SettlementRow {
+    id: Uuid,
+    world_id: Uuid,
+    player_id: Uuid,
+    tile_id: i64,
+    name: String,
+    level: i32,
+    founded_at: DateTime<Utc>,
+    q: i32,
+    r: i32,
+}
+
+impl SettlementRow {
+    fn into_model(self) -> Settlement {
+        Settlement {
+            id: SettlementId::from_uuid(self.id),
+            world_id: WorldId::from_uuid(self.world_id),
+            player_id: PlayerId::from_uuid(self.player_id),
+            tile_id: self.tile_id,
+            name: self.name,
+            level: self.level,
+            coord: AxialCoord::new(self.q, self.r),
+            founded_at: self.founded_at,
+        }
     }
 }
 

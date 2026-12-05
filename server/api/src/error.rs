@@ -24,6 +24,8 @@ pub enum AppError {
     #[error(transparent)]
     World(#[from] tol_world::WorldError),
     #[error(transparent)]
+    Territory(#[from] tol_world::TerritoryError),
+    #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
 
@@ -47,6 +49,51 @@ impl AppError {
             Self::World(tol_world::WorldError::TileOutOfBounds { .. }) => {
                 (StatusCode::BAD_REQUEST, "TILE_OUT_OF_BOUNDS")
             }
+            Self::Territory(error) => match error {
+                tol_world::TerritoryError::AlreadySettled => {
+                    (StatusCode::CONFLICT, "SETTLEMENT_EXISTS")
+                }
+                tol_world::TerritoryError::SettlementNotFound => {
+                    (StatusCode::NOT_FOUND, "SETTLEMENT_NOT_FOUND")
+                }
+                tol_world::TerritoryError::InvalidLocation => {
+                    (StatusCode::UNPROCESSABLE_ENTITY, "INVALID_LOCATION")
+                }
+                tol_world::TerritoryError::Water => {
+                    (StatusCode::UNPROCESSABLE_ENTITY, "WATER_TILE")
+                }
+                tol_world::TerritoryError::Occupied => (StatusCode::CONFLICT, "TILE_OCCUPIED"),
+                tol_world::TerritoryError::TooClose => {
+                    (StatusCode::CONFLICT, "SETTLEMENT_TOO_CLOSE")
+                }
+                tol_world::TerritoryError::TerritoryOverlap => {
+                    (StatusCode::CONFLICT, "TERRITORY_OVERLAP")
+                }
+                tol_world::TerritoryError::Protected => {
+                    (StatusCode::CONFLICT, "TERRITORY_PROTECTED")
+                }
+                tol_world::TerritoryError::AlreadyOwned => {
+                    (StatusCode::CONFLICT, "TERRITORY_ALREADY_OWNED")
+                }
+                tol_world::TerritoryError::NoSupplyConnection => {
+                    (StatusCode::UNPROCESSABLE_ENTITY, "NO_SUPPLY_CONNECTION")
+                }
+                tol_world::TerritoryError::TooFarFromSupply => {
+                    (StatusCode::UNPROCESSABLE_ENTITY, "TOO_FAR_FROM_SUPPLY")
+                }
+                tol_world::TerritoryError::InsufficientGold => {
+                    (StatusCode::CONFLICT, "INSUFFICIENT_GOLD")
+                }
+                tol_world::TerritoryError::World(tol_world::WorldError::ChunkOutOfBounds {
+                    ..
+                }) => (StatusCode::BAD_REQUEST, "CHUNK_OUT_OF_BOUNDS"),
+                tol_world::TerritoryError::World(tol_world::WorldError::TileOutOfBounds {
+                    ..
+                }) => (StatusCode::BAD_REQUEST, "TILE_OUT_OF_BOUNDS"),
+                tol_world::TerritoryError::Database(_) | tol_world::TerritoryError::World(_) => {
+                    (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR")
+                }
+            },
             Self::World(_) | Self::Internal(_) => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR")
             }
@@ -61,6 +108,12 @@ impl AppError {
             Self::Forbidden => "you do not have permission to do that".to_string(),
             Self::NotFound(message) | Self::Conflict(message) => message.clone(),
             Self::World(error) => error.to_string(),
+            Self::Territory(error) => match error {
+                tol_world::TerritoryError::Database(_) | tol_world::TerritoryError::World(_) => {
+                    "an internal error occurred".to_string()
+                }
+                other => other.to_string(),
+            },
             Self::Internal(_) => "an internal error occurred".to_string(),
         }
     }
@@ -75,6 +128,9 @@ impl IntoResponse for AppError {
         }
         if let Self::World(error @ tol_world::WorldError::Database(_)) = &self {
             tracing::error!(error = ?error, "world service database failure");
+        }
+        if let Self::Territory(error @ tol_world::TerritoryError::Database(_)) = &self {
+            tracing::error!(error = ?error, "territory database failure");
         }
 
         let details = match &self {

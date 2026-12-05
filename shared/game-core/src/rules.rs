@@ -6,6 +6,12 @@ use tol_model::{KingdomId, PlayerId, TerrainType};
 /// Maximum number of tiles from a supplied territory that a player may claim.
 pub const DEFAULT_MAX_SUPPLY_DISTANCE: i32 = 3;
 
+/// Territory granted around a new settlement, measured in hex rings.
+pub const STARTING_TERRITORY_RADIUS: i32 = 1;
+
+/// Minimum distance between two settlements in the same world.
+pub const MIN_SETTLEMENT_SPACING: i32 = 8;
+
 /// Base gold cost to claim one tile.
 pub const BASE_CLAIM_COST: i64 = 50;
 
@@ -29,6 +35,45 @@ pub struct ClaimCheck {
     pub distance_from_supply: i32,
     pub gold_available: i64,
     pub gold_cost: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettlementCheck {
+    pub in_bounds: bool,
+    pub terrain: TerrainType,
+    pub occupied: bool,
+    pub nearest_settlement_distance: Option<i32>,
+}
+
+#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+pub enum SettlementRejection {
+    #[error("settlement is outside the world")]
+    OutOfBounds,
+    #[error("settlements cannot be founded on water")]
+    Water,
+    #[error("that tile is already occupied")]
+    Occupied,
+    #[error("too close to another settlement")]
+    TooClose,
+}
+
+/// Validate a settlement location without mutating anything.
+pub fn validate_settlement(check: &SettlementCheck) -> Result<(), SettlementRejection> {
+    if !check.in_bounds {
+        return Err(SettlementRejection::OutOfBounds);
+    }
+    if !check.terrain.is_claimable() {
+        return Err(SettlementRejection::Water);
+    }
+    if check.occupied {
+        return Err(SettlementRejection::Occupied);
+    }
+    if let Some(distance) = check.nearest_settlement_distance
+        && distance < MIN_SETTLEMENT_SPACING
+    {
+        return Err(SettlementRejection::TooClose);
+    }
+    Ok(())
 }
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
@@ -130,5 +175,34 @@ mod tests {
     fn claim_cost_scales_with_distance() {
         assert_eq!(claim_cost(0), BASE_CLAIM_COST);
         assert_eq!(claim_cost(3), BASE_CLAIM_COST + 3 * CLAIM_COST_PER_DISTANCE);
+    }
+
+    #[test]
+    fn valid_settlement_passes() {
+        let check = SettlementCheck {
+            in_bounds: true,
+            terrain: TerrainType::Plains,
+            occupied: false,
+            nearest_settlement_distance: Some(MIN_SETTLEMENT_SPACING),
+        };
+        assert_eq!(validate_settlement(&check), Ok(()));
+    }
+
+    #[test]
+    fn settlement_rejects_water_and_crowding() {
+        let mut check = SettlementCheck {
+            in_bounds: true,
+            terrain: TerrainType::Lake,
+            occupied: false,
+            nearest_settlement_distance: None,
+        };
+        assert_eq!(validate_settlement(&check), Err(SettlementRejection::Water));
+
+        check.terrain = TerrainType::Plains;
+        check.nearest_settlement_distance = Some(MIN_SETTLEMENT_SPACING - 1);
+        assert_eq!(
+            validate_settlement(&check),
+            Err(SettlementRejection::TooClose)
+        );
     }
 }

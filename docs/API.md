@@ -36,7 +36,18 @@ Stable codes:
 | 403 | `FORBIDDEN` | Authenticated but not allowed |
 | 404 | `NOT_FOUND` | Resource does not exist |
 | 409 | `CONFLICT` | Uniqueness conflict, such as a taken username |
+| 409 | `SETTLEMENT_EXISTS` | The player already founded a settlement |
+| 409 | `TILE_OCCUPIED` | The founding tile is already owned |
+| 409 | `SETTLEMENT_TOO_CLOSE` | Too close to another settlement |
+| 409 | `TERRITORY_OVERLAP` | Starting territory overlaps another player |
+| 409 | `TERRITORY_PROTECTED` | The tile is protected |
+| 409 | `TERRITORY_ALREADY_OWNED` | The tile already has an owner |
+| 409 | `INSUFFICIENT_GOLD` | Not enough gold to claim the tile |
 | 422 | `VALIDATION_FAILED` | One or more request fields are invalid |
+| 422 | `INVALID_LOCATION` | Tile is outside the world or unusable |
+| 422 | `WATER_TILE` | Water cannot be settled or claimed |
+| 422 | `NO_SUPPLY_CONNECTION` | Tile is not adjacent to owned territory |
+| 422 | `TOO_FAR_FROM_SUPPLY` | Tile is beyond supply range |
 | 429 | `RATE_LIMITED` | Per-IP rate limit exceeded |
 | 500 | `INTERNAL_ERROR` | Unhandled server failure |
 
@@ -56,7 +67,7 @@ Returns `200 OK` when the API can reach PostgreSQL. No authentication.
 
 ### `POST /api/v1/auth/register`
 
-Creates a user and their first player in the default world, then returns an access token.
+Creates a user and their first player in the default world, creates the starting resource inventory, then returns an access token.
 
 Request:
 
@@ -216,6 +227,133 @@ Returns one tile, materializing its containing chunk if needed.
 
 Errors: `400 TILE_OUT_OF_BOUNDS`, `401 UNAUTHORIZED`.
 
+## Settlements and territory
+
+A player may found one settlement. Founding grants every claimable tile within one hex of the settlement, protects the grant for the configured beginner window (72 hours by default), and records every tile in the ownership ledger. Gold is not spent when founding.
+
+Claiming costs gold based on distance from the settlement: adjacent expansion (distance 2) costs 75, the next ring (distance 3) costs 100. Tiles must be in bounds, land, unowned, unprotected, adjacent to the player's territory, and within the maximum supply distance of 3.
+
+### `GET /api/v1/player/resources`
+
+Creates any missing resource rows from the configured starting inventory, then returns the authenticated player's stock.
+
+```json
+{
+  "resources": [
+    {
+      "resource": "food",
+      "amount": 250,
+      "capacity": 1000,
+      "production_per_hour": 0,
+      "updated_at": "2026-12-05T12:00:00Z"
+    }
+  ]
+}
+```
+
+Starting gold is 250 so a new player can claim a few tiles immediately.
+
+### `POST /api/v1/settlements`
+
+Found the player's capital. Both coordinates are optional; when omitted the server selects a valid location near the world origin with room for a full starting territory.
+
+Request:
+
+```json
+{
+  "name": "Dawn Watch",
+  "q": 4,
+  "r": 2
+}
+```
+
+`name` is optional, 2–32 characters, and defaults to the civilization name or a truncated "{civilization} Capital" when it fits. `q` and `r` must be provided together.
+
+Response `201`:
+
+```json
+{
+  "settlement": {
+    "settlement_id": "0198...",
+    "world_id": "0198...",
+    "player_id": "0198...",
+    "name": "Dawn Watch",
+    "level": 1,
+    "q": 4,
+    "r": 2,
+    "founded_at": "2026-12-05T12:10:00Z"
+  },
+  "granted_tiles": [
+    {
+      "tile_id": 42,
+      "q": 4,
+      "r": 2,
+      "terrain": "plains",
+      "resource": "food",
+      "richness": 3,
+      "owner_player_id": "0198...",
+      "kingdom_id": null,
+      "explored": true,
+      "protected_until": "2026-12-08T12:10:00Z"
+    }
+  ],
+  "protected_until": "2026-12-08T12:10:00Z"
+}
+```
+
+Errors: `409 SETTLEMENT_EXISTS`, `409 TILE_OCCUPIED`, `409 SETTLEMENT_TOO_CLOSE`, `409 TERRITORY_OVERLAP`, `422 WATER_TILE`, `422 INVALID_LOCATION`.
+
+### `GET /api/v1/settlements/me`
+
+Returns the authenticated player's settlement.
+
+Errors: `404 NOT_FOUND`, `401 UNAUTHORIZED`.
+
+### `GET /api/v1/territory`
+
+Returns every tile currently owned by the player, ordered by `q`, then `r`.
+
+```json
+{
+  "tiles": [ { "tile_id": 42, "q": 4, "r": 2, "terrain": "plains", "owner_player_id": "0198...", "protected_until": null } ],
+  "total": 8
+}
+```
+
+### `POST /api/v1/territory/claims`
+
+Claim one adjacent tile.
+
+Request:
+
+```json
+{ "q": 5, "r": 2 }
+```
+
+Response `200`:
+
+```json
+{
+  "tile": {
+    "tile_id": 57,
+    "q": 5,
+    "r": 2,
+    "terrain": "forest",
+    "resource": "wood",
+    "richness": 4,
+    "owner_player_id": "0198...",
+    "kingdom_id": null,
+    "explored": true,
+    "protected_until": null
+  },
+  "gold_spent": 75,
+  "gold_remaining": 175,
+  "distance_from_supply": 2
+}
+```
+
+Errors: `409 TERRITORY_ALREADY_OWNED`, `409 TERRITORY_PROTECTED`, `409 INSUFFICIENT_GOLD`, `422 WATER_TILE`, `422 NO_SUPPLY_CONNECTION`, `422 TOO_FAR_FROM_SUPPLY`, `422 INVALID_LOCATION`.
+
 ## Terrain codes
 
 The wire format uses snake_case names: `plains`, `forest`, `mountains`, `hills`, `desert`, `river`, `lake`, `swamp`, `fertile_land`, `coastal_land`.
@@ -234,4 +372,17 @@ curl -s http://localhost:8080/api/v1/player/profile \
   -H "authorization: Bearer $TOKEN"
 curl -s "http://localhost:8080/api/v1/world/chunks?cx=0&cy=0&radius=1" \
   -H "authorization: Bearer $TOKEN"
+
+curl -s -X POST http://localhost:8080/api/v1/settlements \
+  -H "authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"name":"Dawn Watch"}'
+
+curl -s http://localhost:8080/api/v1/territory \
+  -H "authorization: Bearer $TOKEN"
+
+curl -s -X POST http://localhost:8080/api/v1/territory/claims \
+  -H "authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"q":5,"r":2}'
 ```

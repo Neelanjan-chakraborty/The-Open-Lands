@@ -58,6 +58,7 @@ struct TickStats {
     materialized_chunks: i64,
     materialized_tiles: i64,
     players: i64,
+    settlements: i64,
     pruned_events: u64,
 }
 
@@ -101,6 +102,7 @@ async fn main() -> anyhow::Result<()> {
             materialized_chunks = stats.materialized_chunks,
             materialized_tiles = stats.materialized_tiles,
             players = stats.players,
+            settlements = stats.settlements,
             pruned_events = stats.pruned_events,
             "single scheduler tick complete"
         );
@@ -123,6 +125,7 @@ async fn main() -> anyhow::Result<()> {
                         materialized_chunks = stats.materialized_chunks,
                         materialized_tiles = stats.materialized_tiles,
                         players = stats.players,
+                        settlements = stats.settlements,
                         pruned_events = stats.pruned_events,
                         "scheduler tick complete"
                     ),
@@ -170,6 +173,12 @@ async fn tick(
         world_id,
     )
     .await?;
+    let settlements = count(
+        pool,
+        "SELECT count(*) FROM settlements WHERE world_id = $1",
+        world_id,
+    )
+    .await?;
 
     let pruned_events =
         sqlx::query("DELETE FROM game_events WHERE created_at < now() - make_interval(days => $1)")
@@ -184,6 +193,7 @@ async fn tick(
         materialized_chunks,
         materialized_tiles,
         players,
+        settlements,
         pruned_events,
     })
 }

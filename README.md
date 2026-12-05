@@ -4,7 +4,7 @@ A self-hosted, persistent, shared-world strategy game for Android, written in Ru
 
 Players found settlements, claim hexagonal territory, gather resources, build armies, and compete or cooperate on one authoritative world. The world is generated from a seed, stored in PostgreSQL, and served by a Rust backend. The Android client is built with Bevy and GameActivity.
 
-This repository is at the **Phase I foundation** stage: the workspace, deterministic world generation, database schema, authentication, world API, scheduler, Docker deployment, and Android build pipeline are in place. Gameplay systems beyond world access are the next phase.
+This repository is at the **Phase II territory** stage: the Phase I foundation is in place, and players can now found a protected settlement, receive a starting resource inventory, claim adjacent hexes, and inspect their territory and resources. Production, buildings, and armies are the next phase.
 
 ## Stack
 
@@ -65,6 +65,13 @@ Use the returned token to request the world:
 TOKEN="<token from the response>"
 curl -s http://localhost:8080/api/v1/world -H "authorization: Bearer $TOKEN"
 curl -s "http://localhost:8080/api/v1/world/chunks?cx=0&cy=0&radius=0" \
+  -H "authorization: Bearer $TOKEN"
+
+# Found a capital, then claim an adjacent tile.
+curl -s -X POST http://localhost:8080/api/v1/settlements \
+  -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"name":"Dawn Watch"}'
+curl -s http://localhost:8080/api/v1/territory \
   -H "authorization: Bearer $TOKEN"
 ```
 
@@ -173,15 +180,19 @@ Implemented:
 - Deterministic chunk-independent world generation with tests.
 - PostgreSQL schema and migrations.
 - Registration, login, JWT auth, player profile.
+- Starting resource inventory for every new player.
+- Settlement founding with server-selected or explicit locations.
+- Protected starting territory, adjacent claiming, gold costs, and ownership ledger transitions.
+- Territory and resource read endpoints.
 - World info, chunk batch, and single tile endpoints.
-- Background scheduler with protection expiry and event retention.
+- Background scheduler with protection expiry, settlement counts, and event retention.
 - Multi-stage Docker image and Compose deployment.
 - Bevy desktop title scene and arm64 Android Gradle project.
 
 Next:
 
-- Territory claiming and ownership ledger transitions.
-- Resource accrual, settlements, buildings, and production queues.
+- Resource accrual, production rates, buildings, and construction queues.
+- Population, happiness, and storage overflow rules.
 - Armies, movement, combat resolution, and reinforcements.
 - Real-time battle transport with Lightyear.
 - Client authentication, world streaming, and map interaction.
