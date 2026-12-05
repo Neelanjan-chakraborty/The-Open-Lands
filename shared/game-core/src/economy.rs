@@ -65,7 +65,7 @@ mod tests {
     #[test]
     fn offline_accrual_uses_server_timestamps() {
         let now = Utc::now();
-        let stock = ResourceStock::new(5, 1_000, 100);
+        let stock = ResourceStock::new(5, 5_000, 100);
         let one_day_ago = now - TimeDelta::hours(24);
         assert_eq!(accrue_since(&stock, one_day_ago, now), 2_405);
     }

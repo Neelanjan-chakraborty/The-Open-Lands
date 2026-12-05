@@ -33,13 +33,20 @@ enum Command {
     Info,
     /// Print one generated chunk as ASCII or JSON.
     Chunk {
+        #[arg(allow_hyphen_values = true)]
         cx: i32,
+        #[arg(allow_hyphen_values = true)]
         cy: i32,
         #[arg(long, value_enum, default_value_t = OutputFormat::Ascii)]
         format: OutputFormat,
     },
     /// Print one generated tile as JSON.
-    Tile { q: i32, r: i32 },
+    Tile {
+        #[arg(allow_hyphen_values = true)]
+        q: i32,
+        #[arg(allow_hyphen_values = true)]
+        r: i32,
+    },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -71,7 +78,9 @@ fn print_info(config: &WorldConfig) {
     println!("seed:        {}", config.seed);
     println!("size:        {} x {} tiles", config.width, config.height);
     println!("chunk size:  {}", config.chunk_size);
-    println!("chunks:      {} x {}", config.chunks_x(), config.chunks_y());
+    let (min_cx, max_cx) = config.chunk_x_bounds();
+    let (min_cy, max_cy) = config.chunk_y_bounds();
+    println!("chunks:      x {min_cx}..={max_cx}, y {min_cy}..={max_cy}");
     println!(
         "tiles:       {} logical, {} materialized per chunk",
         i64::from(config.width) * i64::from(config.height),
@@ -80,11 +89,11 @@ fn print_info(config: &WorldConfig) {
 }
 
 fn print_chunk(config: &WorldConfig, cx: i32, cy: i32, format: OutputFormat) -> anyhow::Result<()> {
-    if !(0..config.chunks_x()).contains(&cx) || !(0..config.chunks_y()).contains(&cy) {
+    let (min_cx, max_cx) = config.chunk_x_bounds();
+    let (min_cy, max_cy) = config.chunk_y_bounds();
+    if !(min_cx..=max_cx).contains(&cx) || !(min_cy..=max_cy).contains(&cy) {
         bail!(
-            "chunk ({cx}, {cy}) is outside the world; valid range is {} x {}",
-            config.chunks_x(),
-            config.chunks_y()
+            "chunk ({cx}, {cy}) is outside the world; valid range is x {min_cx}..={max_cx}, y {min_cy}..={max_cy}"
         );
     }
 

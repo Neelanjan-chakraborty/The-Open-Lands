@@ -39,11 +39,9 @@ impl WorldService {
 
     /// Return one chunk, materializing and persisting it on first access.
     pub async fn chunk(&self, chunk: ChunkCoord) -> Result<WorldChunk, WorldError> {
-        if chunk.x < 0
-            || chunk.y < 0
-            || chunk.x >= self.world.chunks_x()
-            || chunk.y >= self.world.chunks_y()
-        {
+        let (min_x, max_x) = self.config().chunk_x_bounds();
+        let (min_y, max_y) = self.config().chunk_y_bounds();
+        if !(min_x..=max_x).contains(&chunk.x) || !(min_y..=max_y).contains(&chunk.y) {
             return Err(WorldError::ChunkOutOfBounds {
                 x: chunk.x,
                 y: chunk.y,

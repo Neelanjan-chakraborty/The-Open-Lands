@@ -160,7 +160,7 @@ Returns the authoritative world configuration.
 
 ### `GET /api/v1/world/chunks?cx=0&cy=0&radius=0`
 
-Returns one or more chunks. `cx` and `cy` are chunk indices. `radius` defaults to `0` and is currently capped at `1`, producing up to a 3×3 block.
+Returns one or more chunks. `cx` and `cy` are axial chunk indices. Because the odd-r offset world origin maps to axial `(0, 0)`, western rows extend into negative `q`; valid chunk columns can therefore be negative (for the default world, `cx` is `-8..=15` and `cy` is `0..=15`). `radius` defaults to `0` and is currently capped at `1`, producing up to a 3×3 block.
 
 Chunks outside the world are omitted from the batch rather than failing the whole request. An empty `chunks` array means the request was entirely out of bounds.
 

@@ -60,6 +60,26 @@ impl WorldConfig {
     pub fn chunks_y(&self) -> i32 {
         (self.height + self.chunk_size - 1) / self.chunk_size
     }
+
+    /// Inclusive chunk-column range covering the odd-r offset world.
+    ///
+    /// The origin offset cell maps to axial `(0, 0)`, so western rows extend
+    /// into negative `q` and therefore negative chunk indices.
+    #[must_use]
+    pub fn chunk_x_bounds(&self) -> (i32, i32) {
+        let min_q = -((self.height - 1) / 2);
+        let max_q = self.width - 1;
+        (
+            min_q.div_euclid(self.chunk_size),
+            max_q.div_euclid(self.chunk_size),
+        )
+    }
+
+    /// Inclusive chunk-row range covering the odd-r offset world.
+    #[must_use]
+    pub fn chunk_y_bounds(&self) -> (i32, i32) {
+        (0, (self.height - 1).div_euclid(self.chunk_size))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -198,5 +218,7 @@ mod tests {
         };
         assert_eq!(world.chunks_x(), 16);
         assert_eq!(world.chunks_y(), 7);
+        assert_eq!(world.chunk_x_bounds(), (-4, 15));
+        assert_eq!(world.chunk_y_bounds(), (0, 6));
     }
 }
