@@ -127,6 +127,8 @@ impl Troops {
 pub enum ArmyStatus {
     Idle,
     Moving,
+    /// Frozen inside an open real-time battle.
+    Fighting,
 }
 
 impl ArmyStatus {
@@ -135,6 +137,7 @@ impl ArmyStatus {
         match self {
             Self::Idle => "idle",
             Self::Moving => "moving",
+            Self::Fighting => "fighting",
         }
     }
 
@@ -143,6 +146,7 @@ impl ArmyStatus {
         match value {
             "idle" => Some(Self::Idle),
             "moving" => Some(Self::Moving),
+            "fighting" => Some(Self::Fighting),
             _ => None,
         }
     }
@@ -189,6 +193,11 @@ pub struct BattleReport {
     pub attacker_losses: Troops,
     pub defender_losses: Troops,
     pub tile_captured: bool,
+    /// `auto` (legacy instant math), `sim` (headless engine) or `live` (human-commanded).
+    pub mode: String,
+    pub ticks: i64,
+    /// Human commands as `(tick, command)` JSON; with the inputs they replay the battle.
+    pub commands: serde_json::Value,
     /// The defending settlement was razed by this battle.
     pub settlement_fell: bool,
     /// Breaches the settlement had after this battle (0 for non-settlements).

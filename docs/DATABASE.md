@@ -213,7 +213,7 @@ Every economy command (and `claim_tile`) takes locks in one order: `player_resou
 
 Military locking: per-tile battle advisory lock (`battle:{world}:{q}:{r}`; an arrival waits for any older arrival on the same tile). Battles that share a player also queue on that player's resources, so only fights between unrelated players run truly in parallel → `player_resources` rows of both players, sorted by player → army rows → tile rows. Economy commands take resources first, so the two never form a cycle.
 
-Audit events: `refuge.granted`, `army.deserted`, `army.recruited`, `army.reinforced`, `army.moved`, `army.arrived`, `army.repelled`, `army.disbanded`, `battle.resolved`, `territory.conquered`, `building.demolished`, `economy.collected`, `building.queued`, `building.completed`, `building.upgrade_queued`, `settlement.upgrade_queued`, `settlement.upgraded`, `construction.cancelled`.
+Audit events: `refuge.granted`, chronicle entries `alliance_formed`, `alliance_ended`, `alliance_broken`, `army.deserted`, `army.recruited`, `army.reinforced`, `army.moved`, `army.arrived`, `army.repelled`, `army.disbanded`, `battle.resolved`, `territory.conquered`, `building.demolished`, `economy.collected`, `building.queued`, `building.completed`, `building.upgrade_queued`, `settlement.upgrade_queued`, `settlement.upgraded`, `construction.cancelled`.
 
 ### Territory model (migrations 0009–0011)
 
@@ -236,6 +236,19 @@ Audit events: `refuge.granted`, `army.deserted`, `army.recruited`, `army.reinfor
 **Integrity.** Every ownership change is one transaction (ledger, `world_tiles`, `province_state`, buildings, chronicle, outbox). Transitions are guarded by `WHERE status = $expected` (and `version`), so concurrent or replayed completions do nothing twice. `WorldService::reconcile` (also run by the scheduler) restores missing ledger rows, releases stale ones, clears orphaned province controllers and logs a `reconciled` chronicle entry for each repair.
 
 **Rollback.** Migrations are forward-only; `database/rollbacks/0011_down.sql` … `0009_down.sql` undo them in descending order (see `database/rollbacks/README.md`). Rolling back discards the chronicle.
+
+### Real-time battles and social (migrations 0012–0014)
+
+| Table / column | Notes |
+| --- | --- |
+| `battles.mode`, `ticks`, `commands` | `auto` (legacy math), `sim` (headless engine), `live` (human-commanded); `commands` is the ordered `(tick, command)` log that replays the fight |
+| `armies.status = 'fighting'` | Frozen inside an open live battle; no orders accepted |
+| `live_battles` | Open fights: the full `ctx` (armies, militia, bonuses, seed) plus the command log, appended as orders are accepted; one open row per attacking army. Finishing closes the row and applies the result in one transaction guarded by `status = 'open'` |
+| `chat_messages`, `chat_mutes`, `chat_reports` | Channels are `global`, `kingdom:{id}`, `dm:{low}:{high}`. A per-sender advisory lock makes the rate limit race-free |
+| `alliance_proposals`, `alliances` | Sides are `(player, kingdom)` pairs; `tribute` is the escrowed pledge of *each* side; unique active pact per pair; `allied_players()` is the SQL membership check |
+| `players.oathbreaker_until` | No new pacts until then |
+
+Escrow is plain accounting on `player_resources` under the usual sorted row locks: the pledge is deducted when made and credited back (clamped to storage) when a pact or offer ends; a break credits the wronged side its own pledge plus the surviving half of the breaker's.
 
 ## Read patterns
 

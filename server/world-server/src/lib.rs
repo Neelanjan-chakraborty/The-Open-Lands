@@ -9,23 +9,28 @@ mod clock;
 mod economy;
 mod error;
 mod kingdom;
+mod live;
 mod military;
 mod outbox;
 mod record;
 mod service;
+mod social;
 mod territory;
 
 pub use chronicle::ChronicleRow;
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use economy::{CancelOutcome, CollectOutcome, CommandOutcome, EconomySnapshot, StockView};
 pub use error::{
-    ConquestError, EconomyError, KingdomError, MilitaryError, TerritoryError, WorldError,
+    ConquestError, EconomyError, KingdomError, MilitaryError, SocialError, TerritoryError,
+    WorldError,
 };
 pub use kingdom::{KingdomView, MemberView, TreatyRow, WarRow};
+pub use live::{LiveRegistry, LiveView, PresenceGuard};
 pub use military::RecruitOutcome;
 pub use outbox::{DispatchReport, LogSink, OutboxSink};
 pub use record::WorldRecord;
 pub use service::{ClaimOutcome, FoundSettlementOutcome, WorldService};
+pub use social::{AllianceProposalRow, AllianceRow, Board, ChatRow, ChatTarget, LeaderboardEntry};
 pub use territory::{HomelandView, ProvinceView, ReconcileReport, SiegeRow};
 
 use sqlx::PgPool;

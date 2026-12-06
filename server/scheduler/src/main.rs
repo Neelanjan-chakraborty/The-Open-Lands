@@ -244,6 +244,10 @@ async fn tick(
         .await
         .context("failed to resolve army arrivals")?;
 
+    service
+        .recover_live_battles()
+        .await
+        .context("failed to recover live battles")?;
     let sieges_completed = service
         .complete_due_sieges()
         .await

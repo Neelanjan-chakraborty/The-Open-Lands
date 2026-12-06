@@ -6,7 +6,7 @@ use std::sync::Arc;
 use chrono::{DateTime, TimeDelta, Utc};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use tol_config::{EconomyConfig, MilitaryConfig, WorldConfig};
-use tol_core::{combat, economy::EconomyRejection, hex, pathfinding};
+use tol_core::{combat, economy::EconomyRejection, hex, pathfinding, realtime};
 use tol_model::{ArmyId, ArmyStatus, AxialCoord, PlayerId, ResourceKind, Troops};
 use tol_world::{Clock, EconomyError, ManualClock, MilitaryError, WorldService, ensure_world};
 use uuid::Uuid;
@@ -439,19 +439,32 @@ async fn a_won_battle_plunders_and_is_replayable_but_does_not_take_land_alone() 
         b_before[3] - report.plunder[3]
     );
 
-    let input = combat::BattleInput {
+    assert_eq!(report.mode, "sim");
+    assert!(report.ticks >= 0, "an undefended tile falls at tick zero");
+    let input = realtime::SimInput {
+        seed: report.seed.cast_unsigned(),
         attacker: report.attacker_troops,
         defender: report.defender_troops,
         militia: report.militia,
         terrain_defense_percent: report.terrain_defense_percent,
         fortification_percent: report.fortification_percent,
-        seed: report.seed.cast_unsigned(),
         variance_percent: report.variance_percent,
     };
-    let replay = combat::resolve(&h.military, &input);
-    assert_eq!(replay.attacker_strength, report.attacker_strength);
-    assert_eq!(replay.defender_strength, report.defender_strength);
-    assert_eq!(replay.attacker_wins, report.attacker_wins);
+    let mut replay = realtime::Battle::new(&h.military, input);
+    replay.run(&[]);
+    let replayed = replay.outcome().unwrap();
+    assert_eq!(
+        replayed.ticks, report.ticks,
+        "the stored inputs replay the same fight"
+    );
+    assert_eq!(
+        report.attacker_troops.minus(&report.attacker_losses),
+        replayed.attacker_survivors
+    );
+    assert_eq!(
+        replayed.winner == realtime::Side::Attacker,
+        report.attacker_wins
+    );
 
     assert_eq!(
         h.service.resolve_due_arrivals().await.unwrap(),

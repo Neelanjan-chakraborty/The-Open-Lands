@@ -142,3 +142,17 @@
 
 **Consequences:** Province lookup needs no stored data and no world-wide load; capture and cession are bulk updates in one transaction; a cession changes the banner without touching a single player's property. Edge provinces may be partial.
 
+## ADR-019: One engine for every battle; humans take over instead of queueing
+
+**Decision:** The deterministic real-time engine in `tol-core::realtime` resolves *all* clashes. With nobody connected it runs headless to completion in the same transaction; with a participant connected the fight is held open (`live_battles`), run at 20 ticks per second, and finished by replaying stored inputs and commands. Persistent consequences (plunder, sieges, history) are applied by one function for both paths.
+
+**Context:** Matchmaking had to be instant and local, and offline players must be fightable. Separate math for live and offline fights would be unfair and drift apart.
+
+**Consequences:** No queue and no lobby; fairness is a property of one rule set. Crashes are recoverable by replay. The transport is a WebSocket for now; Lightyear is deferred to the client phase because it replicates ECS state between Bevy apps. The legacy `combat::resolve` remains only for old `auto` reports.
+
+## ADR-020: Escrowed alliances that cannot be farmed
+
+**Decision:** Alliances are between sides (kingdoms or lone players), agreed through chat, backed by an equal capped escrow that is refunded on every clean ending; breaking a pact destroys half the breaker's pledge and bars them from new pacts and from attacking the betrayed side for a while.
+
+**Consequences:** Escrow is neither a bank nor a wealth channel: it is refunded, capped, and strictly lossy to abuse. Benefits are non-aggression and welcome on allied land; shared vision and joint defence are future work.
+

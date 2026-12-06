@@ -18,6 +18,7 @@ pub struct WorldService {
     world: WorldRecord,
     economy: Arc<EconomyConfig>,
     clock: Arc<dyn Clock>,
+    pub(crate) live: Arc<crate::LiveRegistry>,
 }
 
 impl WorldService {
@@ -28,7 +29,15 @@ impl WorldService {
             world,
             economy: Arc::new(economy),
             clock: Arc::new(SystemClock),
+            live: Arc::new(crate::LiveRegistry::new(true)),
         }
+    }
+
+    /// Tests drive live battles tick by tick instead of in real time.
+    #[must_use]
+    pub fn with_manual_live(mut self) -> Self {
+        self.live = Arc::new(crate::LiveRegistry::new(false));
+        self
     }
 
     #[must_use]

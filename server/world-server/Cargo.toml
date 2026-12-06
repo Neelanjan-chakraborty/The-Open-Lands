@@ -18,5 +18,7 @@ tol-config.workspace = true
 tol-core.workspace = true
 tol-model.workspace = true
 
+tokio = { workspace = true, features = ["sync", "time", "rt"] }
+
 [dev-dependencies]
 tokio.workspace = true

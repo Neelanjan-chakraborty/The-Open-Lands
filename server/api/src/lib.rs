@@ -52,11 +52,13 @@ pub async fn run() -> anyhow::Result<()> {
         "world ready"
     );
 
-    let state = AppState::new(
-        pool.clone(),
-        Arc::clone(&config),
-        WorldService::new(pool, world, config.economy.clone()),
-    );
+    let service = WorldService::new(pool.clone(), world, config.economy.clone());
+    match service.recover_live_battles().await {
+        Ok(0) => {}
+        Ok(count) => tracing::info!(count, "recovered unfinished live battles"),
+        Err(error) => tracing::error!(error = ?error, "live battle recovery failed"),
+    }
+    let state = AppState::new(pool.clone(), Arc::clone(&config), service);
     let app = routes::router(state);
 
     let listener = tokio::net::TcpListener::bind(config.bind_addr)

@@ -516,6 +516,83 @@ impl TerritoryConfig {
     }
 }
 
+/// Chat, alliance, and leaderboard rules.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SocialConfig {
+    pub chat_max_len: usize,
+    pub chat_rate_messages: i64,
+    pub chat_rate_window_seconds: i64,
+    pub chat_banned_words: Vec<String>,
+    pub report_mute_threshold: i64,
+    pub mute_minutes: i64,
+    pub alliance_min_term_hours: i64,
+    pub alliance_max_term_hours: i64,
+    pub alliance_max_tribute_per_resource: i64,
+    pub alliance_proposal_hours: i64,
+    pub alliance_max_per_side: i64,
+    /// Share of a pact-breaker's tribute that is destroyed (the rest goes to the wronged side).
+    pub alliance_break_burn_percent: i64,
+    pub oathbreaker_days: i64,
+    pub backstab_cooldown_hours: i64,
+    pub leaderboard_window_days: i64,
+    pub combat_points_per_win: i64,
+    /// Scoring wins against the same opponent are capped per day.
+    pub combat_daily_pair_cap: i64,
+}
+
+impl Default for SocialConfig {
+    fn default() -> Self {
+        Self {
+            chat_max_len: 280,
+            chat_rate_messages: 5,
+            chat_rate_window_seconds: 10,
+            chat_banned_words: Vec::new(),
+            report_mute_threshold: 3,
+            mute_minutes: 60,
+            alliance_min_term_hours: 24,
+            alliance_max_term_hours: 720,
+            alliance_max_tribute_per_resource: 500,
+            alliance_proposal_hours: 24,
+            alliance_max_per_side: 2,
+            alliance_break_burn_percent: 50,
+            oathbreaker_days: 7,
+            backstab_cooldown_hours: 24,
+            leaderboard_window_days: 7,
+            combat_points_per_win: 10,
+            combat_daily_pair_cap: 3,
+        }
+    }
+}
+
+impl SocialConfig {
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let positive = [
+            i64::try_from(self.chat_max_len).unwrap_or(0),
+            self.chat_rate_messages,
+            self.chat_rate_window_seconds,
+            self.report_mute_threshold,
+            self.mute_minutes,
+            self.alliance_min_term_hours,
+            self.alliance_proposal_hours,
+            self.alliance_max_per_side,
+            self.alliance_max_tribute_per_resource,
+            self.leaderboard_window_days,
+            self.combat_daily_pair_cap,
+        ];
+        if positive.iter().any(|value| *value <= 0)
+            || self.chat_max_len > 400
+            || self.alliance_max_term_hours < self.alliance_min_term_hours
+            || !(0..=100).contains(&self.alliance_break_burn_percent)
+        {
+            return Err(ConfigError::InvalidEconomy(
+                "social configuration has invalid values".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EconomyConfig {
     pub starting_resources: ResourceInventory,
@@ -532,6 +609,8 @@ pub struct EconomyConfig {
     pub refuge: RefugeConfig,
     #[serde(default)]
     pub territory: TerritoryConfig,
+    #[serde(default)]
+    pub social: SocialConfig,
 }
 
 fn building_levels(
@@ -651,6 +730,7 @@ impl Default for EconomyConfig {
             military: MilitaryConfig::default(),
             refuge: RefugeConfig::default(),
             territory: TerritoryConfig::default(),
+            social: SocialConfig::default(),
         }
     }
 }
@@ -732,6 +812,7 @@ impl EconomyConfig {
         self.military.validate()?;
         self.refuge.validate()?;
         self.territory.validate()?;
+        self.social.validate()?;
         if self.settlement_levels.is_empty() || self.settlement_levels.len() > 10 {
             return Err(ConfigError::InvalidEconomy(
                 "settlement_levels must define between 1 and 10 levels".to_string(),

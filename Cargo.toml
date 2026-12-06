@@ -32,7 +32,7 @@ tol-world = { path = "server/world-server" }
 bevy = { version = "0.20.1" }
 
 # Networking / server
-axum = { version = "0.8.9", features = ["macros"] }
+axum = { version = "0.8.9", features = ["macros", "ws"] }
 tokio = { version = "1.54.1", features = ["full"] }
 tower = "0.5.3"
 tower-http = { version = "0.7.1", features = [

@@ -13,7 +13,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::json;
 use sqlx::{FromRow, Postgres, Transaction};
 use tol_config::ResourceCost;
-use tol_core::{combat, economy, pathfinding, worldgen};
+use tol_core::{combat, economy, pathfinding, realtime, worldgen};
 use tol_model::{
     Army, ArmyId, ArmyStatus, AxialCoord, BattleId, BattleReport, PlayerId, ResourceKind,
     TerrainType, Troops, UnitKind,
@@ -26,6 +26,68 @@ use crate::{EconomyError, EconomySnapshot, MilitaryError, WorldService};
 pub struct RecruitOutcome {
     pub army: Army,
     pub snapshot: EconomySnapshot,
+}
+
+/// Everything needed to finish a battle later (also persisted for live fights).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct BattleCtx {
+    pub army: Army,
+    pub origin: AxialCoord,
+    pub dest: AxialCoord,
+    pub arrives_at: DateTime<Utc>,
+    pub attacker: Uuid,
+    pub defender: Uuid,
+    pub defenders: Vec<Army>,
+    pub defender_troops: Troops,
+    pub militia: Troops,
+    pub terrain_defense_percent: i64,
+    pub fortification_percent: i64,
+    pub seed: u64,
+    pub on_own_land: bool,
+    pub tile_class: String,
+}
+
+/// What the persistent rules need to know about a finished fight.
+struct BattleSummary {
+    attacker_strength: i64,
+    defender_strength: i64,
+    attacker_wins: bool,
+    attacker_loss_percent: i64,
+    defender_loss_percent: i64,
+}
+
+impl BattleSummary {
+    fn from_sim(
+        config: &tol_config::MilitaryConfig,
+        attacker: &Troops,
+        defender: &Troops,
+        militia: &Troops,
+        sim: &realtime::Outcome,
+    ) -> Self {
+        let power = |troops: &Troops| {
+            UnitKind::ALL
+                .iter()
+                .map(|kind| {
+                    config.unit(*kind).map_or(0, |def| def.attack) * i64::from(troops.get(*kind))
+                })
+                .sum::<i64>()
+        };
+        let percent = |before: &Troops, after: &Troops| {
+            let total = before.total();
+            if total == 0 {
+                0
+            } else {
+                (total - after.total()) * 100 / total
+            }
+        };
+        Self {
+            attacker_strength: power(attacker),
+            defender_strength: power(&defender.plus(militia)),
+            attacker_wins: sim.winner == realtime::Side::Attacker,
+            attacker_loss_percent: percent(attacker, &sim.attacker_survivors),
+            defender_loss_percent: percent(defender, &sim.defender_survivors),
+        }
+    }
 }
 
 macro_rules! army_select {
@@ -46,7 +108,7 @@ macro_rules! battle_select {
             "fortification_percent, attacker_troops, defender_troops, militia, ",
             "attacker_strength, defender_strength, attacker_wins, attacker_loss_percent, ",
             "defender_loss_percent, attacker_losses, defender_losses, tile_captured, plunder, ",
-            "settlement_fell, siege_breaches ",
+            "settlement_fell, siege_breaches, mode, ticks, commands ",
             "FROM battles ",
             $tail
         )
@@ -292,10 +354,13 @@ impl WorldService {
             if until.is_some_and(|until| until > now) {
                 return Err(MilitaryError::Protected);
             }
-            if self
-                .war_between(&mut transaction, player_id.as_uuid(), owner, now)
+            if !self
+                .allied(&mut transaction, player_id.as_uuid(), owner, now)
                 .await?
-                .is_none()
+                && self
+                    .war_between(&mut transaction, player_id.as_uuid(), owner, now)
+                    .await?
+                    .is_none()
             {
                 return Err(MilitaryError::NoWar);
             }
@@ -518,7 +583,12 @@ impl WorldService {
         }
 
         let attacker_id = PlayerId::from_uuid(attacker);
-        let hostile = owner.filter(|owner| *owner != attacker);
+        let mut hostile = owner.filter(|owner| *owner != attacker);
+        if let Some(other) = hostile
+            && self.allied(&mut tx, attacker, other, arrives_at).await?
+        {
+            hostile = None; // allied land: the army is welcome
+        }
         let repel = |reason: &'static str| {
             (
                 "UPDATE armies SET status = 'idle', dest_q = NULL, dest_r = NULL, \
@@ -656,23 +726,99 @@ impl WorldService {
             TerrainType::from_code(terrain).map_or(0, combat::terrain_defense_percent);
 
         let seed = combat::battle_seed(world.seed, army_id, dest, arrives_at.timestamp_millis());
-        let input = combat::BattleInput {
+        let sim_input = realtime::SimInput {
+            seed,
             attacker: army.troops,
             defender: defender_troops,
             militia,
             terrain_defense_percent,
             fortification_percent,
-            seed,
             variance_percent: config.variance_percent,
         };
-        let outcome = combat::resolve(config, &input);
+        // Offline or unwatched clashes are fought headless: same engine, same
+        // rules, resolved instantly, so nobody ever waits for a match.
+        let mut battle = realtime::Battle::new(config, sim_input);
+        battle.run(&[]);
+        let sim = battle
+            .outcome()
+            .cloned()
+            .ok_or(MilitaryError::Corrupt("battle did not finish"))?;
+        let ctx = BattleCtx {
+            army: army.clone(),
+            origin,
+            dest,
+            arrives_at,
+            attacker,
+            defender,
+            defenders: defenders.clone(),
+            defender_troops,
+            militia,
+            terrain_defense_percent,
+            fortification_percent,
+            seed,
+            on_own_land,
+            tile_class: tile_class.clone(),
+        };
+        if self.live_wanted(attacker, defender) {
+            return self.begin_live(tx, ctx).await;
+        }
+        self.conclude_battle(tx, ctx, sim, Vec::new(), "sim").await
+    }
 
-        let attacker_losses = army.troops.losses(outcome.attacker_loss_percent);
+    /// Apply a finished fight to the world: losses, plunder, sieges, history.
+    /// Shared by instant (headless) and human-commanded battles.
+    pub(crate) async fn conclude_battle(
+        &self,
+        mut tx: Transaction<'static, Postgres>,
+        ctx: BattleCtx,
+        sim: realtime::Outcome,
+        commands: Vec<(i64, realtime::Command)>,
+        mode: &str,
+    ) -> Result<bool, MilitaryError> {
+        let BattleCtx {
+            army,
+            origin,
+            dest,
+            arrives_at,
+            attacker,
+            defender,
+            defenders,
+            defender_troops,
+            militia,
+            terrain_defense_percent,
+            fortification_percent,
+            seed,
+            on_own_land,
+            tile_class,
+        } = ctx;
+        let config = &self.economy().military;
+        let world = self.record();
+        let army_id = army.id.as_uuid();
+        let attacker_id = PlayerId::from_uuid(attacker);
+        let (dest_q, dest_r) = (dest.q, dest.r);
+        let outcome =
+            BattleSummary::from_sim(config, &army.troops, &defender_troops, &militia, &sim);
+
+        let attacker_survivors = sim.attacker_survivors;
+        let attacker_losses = army.troops.minus(&attacker_survivors);
         let mut defender_losses = Troops::default();
+        for kind in UnitKind::ALL {
+            let mut left = sim.defender_survivors.get(kind);
+            for defending in &defenders {
+                let keep = defending.troops.get(kind).min(left);
+                left -= keep;
+                let lost = defending.troops.get(kind) - keep;
+                defender_losses.set(kind, defender_losses.get(kind) + lost);
+            }
+        }
+        let mut pool = sim.defender_survivors;
         for defending in &defenders {
-            let lost = defending.troops.losses(outcome.defender_loss_percent);
-            defender_losses = defender_losses.plus(&lost);
-            let remaining = defending.troops.minus(&lost);
+            let mut remaining = Troops::default();
+            for kind in UnitKind::ALL {
+                let keep = defending.troops.get(kind).min(pool.get(kind));
+                pool.set(kind, pool.get(kind) - keep);
+                remaining.set(kind, keep);
+            }
             if remaining.is_empty() {
                 sqlx::query("DELETE FROM armies WHERE id = $1")
                     .bind(defending.id.as_uuid())
@@ -680,7 +826,7 @@ impl WorldService {
                     .await?;
             } else {
                 sqlx::query(
-                    "UPDATE armies SET spearmen = $2, archers = $3, cavalry = $4 WHERE id = $1",
+                    "UPDATE armies SET spearmen = $2, archers = $3, cavalry = $4, status = 'idle' WHERE id = $1",
                 )
                 .bind(defending.id.as_uuid())
                 .bind(remaining.spearmen)
@@ -691,24 +837,29 @@ impl WorldService {
             }
         }
 
-        let survivors = army.troops.minus(&attacker_losses);
-        if survivors.is_empty() || !outcome.attacker_wins {
+        if attacker_survivors.is_empty() {
             sqlx::query("DELETE FROM armies WHERE id = $1")
                 .bind(army_id)
                 .execute(&mut *tx)
                 .await?;
         } else {
+            // The winner holds the ground; a beaten army that escaped falls back.
+            let (stand_q, stand_r) = if outcome.attacker_wins {
+                (dest_q, dest_r)
+            } else {
+                (origin.q, origin.r)
+            };
             sqlx::query(
                 "UPDATE armies SET spearmen = $2, archers = $3, cavalry = $4, status = 'idle', \
                  q = $5, r = $6, dest_q = NULL, dest_r = NULL, departed_at = NULL, \
                  arrives_at = NULL, ready_at = $7 WHERE id = $1",
             )
             .bind(army_id)
-            .bind(survivors.spearmen)
-            .bind(survivors.archers)
-            .bind(survivors.cavalry)
-            .bind(dest_q)
-            .bind(dest_r)
+            .bind(attacker_survivors.spearmen)
+            .bind(attacker_survivors.archers)
+            .bind(attacker_survivors.cavalry)
+            .bind(stand_q)
+            .bind(stand_r)
             .bind(arrives_at + TimeDelta::seconds(config.battle_cooldown_seconds))
             .execute(&mut *tx)
             .await?;
@@ -750,9 +901,9 @@ impl WorldService {
                  fortification_percent, attacker_troops, defender_troops, militia,
                  attacker_strength, defender_strength, attacker_wins, attacker_loss_percent,
                  defender_loss_percent, attacker_losses, defender_losses, tile_captured, plunder,
-                 settlement_fell, siege_breaches)
+                 settlement_fell, siege_breaches, ticks, commands, mode)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-                    $18, $19, $20, $21, $22, $23, $24, $25, $26)
+                    $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29)
             "#,
         )
         .bind(battle_id.as_uuid())
@@ -781,6 +932,9 @@ impl WorldService {
         .bind(json!(plunder))
         .bind(settlement_fell)
         .bind(siege_breaches)
+        .bind(i32::try_from(sim.ticks).unwrap_or(i32::MAX))
+        .bind(json!(commands))
+        .bind(mode)
         .execute(&mut *tx)
         .await?;
 
@@ -1009,6 +1163,9 @@ struct BattleRow {
     plunder: serde_json::Value,
     settlement_fell: bool,
     siege_breaches: i32,
+    mode: String,
+    ticks: i32,
+    commands: serde_json::Value,
 }
 
 impl BattleRow {
@@ -1039,6 +1196,9 @@ impl BattleRow {
             attacker_losses: troops(self.attacker_losses)?,
             defender_losses: troops(self.defender_losses)?,
             tile_captured: self.tile_captured,
+            mode: self.mode,
+            ticks: i64::from(self.ticks),
+            commands: self.commands,
             settlement_fell: self.settlement_fell,
             siege_breaches: i64::from(self.siege_breaches),
             plunder: serde_json::from_value(self.plunder)

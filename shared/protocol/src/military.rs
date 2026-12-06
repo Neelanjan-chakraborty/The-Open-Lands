@@ -137,6 +137,8 @@ pub struct BattleDto {
     pub attacker_losses: Troops,
     pub defender_losses: Troops,
     pub tile_captured: bool,
+    pub mode: String,
+    pub ticks: i64,
     pub settlement_fell: bool,
     pub siege_breaches: i64,
     pub plunder: ResourceAmountsDto,
@@ -181,6 +183,8 @@ impl BattleDto {
             attacker_losses: report.attacker_losses,
             defender_losses: report.defender_losses,
             tile_captured: report.tile_captured,
+            mode: report.mode,
+            ticks: report.ticks,
             settlement_fell: report.settlement_fell,
             siege_breaches: report.siege_breaches,
             plunder: ResourceAmountsDto {

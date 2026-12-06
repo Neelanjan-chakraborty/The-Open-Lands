@@ -123,6 +123,12 @@ pub enum MilitaryError {
     Protected,
     #[error("battle not found")]
     BattleNotFound,
+    #[error("you are not in a live battle")]
+    NoLiveBattle,
+    #[error("you are sending orders too quickly")]
+    OrderRateLimited,
+    #[error("that order is not allowed: {0}")]
+    OrderRejected(String),
     #[error("corrupt military state: {0}")]
     Corrupt(&'static str),
 }
@@ -219,6 +225,10 @@ pub enum KingdomError {
     TargetProtected,
     #[error("vassals and overlords cannot fight each other")]
     Vassalage,
+    #[error("allies cannot declare war on each other")]
+    Allied,
+    #[error("you broke a pact with them too recently")]
+    Backstab,
     #[error("war not found")]
     WarNotFound,
     #[error("that war is no longer active")]
@@ -238,5 +248,60 @@ pub enum KingdomError {
     #[error("the kingdom has collapsed")]
     Collapsed,
     #[error("corrupt political state: {0}")]
+    Corrupt(&'static str),
+}
+
+/// Rejections from chat, alliances, and leaderboards.
+#[derive(Debug, Error)]
+pub enum SocialError {
+    #[error("database error: {0}")]
+    Database(#[from] sqlx::Error),
+    #[error("you have no settlement")]
+    NoSettlement,
+    #[error("player not found")]
+    PlayerNotFound,
+    #[error("you cannot target yourself or your own kingdom")]
+    SelfTarget,
+    #[error("only a kingdom's ruler (or a lone player) can do that")]
+    NotLeader,
+    #[error("the other side is not led by that player; address their ruler")]
+    TargetNotLeader,
+    #[error("an oathbreaker cannot make pacts for now")]
+    Oathbreaker,
+    #[error("alliance terms are outside the allowed range")]
+    TermInvalid,
+    #[error("the tribute must be positive, equal for both sides, and within the cap")]
+    TributeInvalid,
+    #[error("that side already has the maximum number of alliances")]
+    TooManyAlliances,
+    #[error("an alliance cannot be formed while at war or under truce")]
+    WarBetween,
+    #[error("you already have a pact with that side")]
+    AlreadyAllied,
+    #[error("proposal not found")]
+    ProposalNotFound,
+    #[error("that proposal is no longer pending")]
+    ProposalNotPending,
+    #[error("only the invited leader can answer")]
+    NotProposalTarget,
+    #[error("not enough resources for the tribute")]
+    InsufficientResources,
+    #[error("alliance not found")]
+    AllianceNotFound,
+    #[error("you are not a party to that alliance")]
+    NotAllianceParty,
+    #[error("messages are 1 to the configured limit of plain characters")]
+    ChatBodyInvalid,
+    #[error("you are sending messages too quickly")]
+    ChatRateLimited,
+    #[error("you are muted")]
+    ChatMuted,
+    #[error("you cannot use that channel")]
+    ChatForbidden,
+    #[error("message not found")]
+    MessageNotFound,
+    #[error("you already reported that message")]
+    AlreadyReported,
+    #[error("corrupt social state: {0}")]
     Corrupt(&'static str),
 }

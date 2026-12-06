@@ -34,6 +34,8 @@ pub enum AppError {
     #[error(transparent)]
     Kingdom(#[from] tol_world::KingdomError),
     #[error(transparent)]
+    Social(#[from] tol_world::SocialError),
+    #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
 
@@ -109,6 +111,7 @@ impl AppError {
             Self::Military(error) => military_status(error),
             Self::Conquest(error) => conquest_status(error),
             Self::Kingdom(error) => kingdom_status(error),
+            Self::Social(error) => social_status(error),
             Self::World(_) | Self::Internal(_) => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR")
             }
@@ -155,6 +158,12 @@ impl AppError {
             },
             Self::Kingdom(error) => match error {
                 tol_world::KingdomError::Database(_) | tol_world::KingdomError::Corrupt(_) => {
+                    "an internal error occurred".to_string()
+                }
+                other => other.to_string(),
+            },
+            Self::Social(error) => match error {
+                tol_world::SocialError::Database(_) | tol_world::SocialError::Corrupt(_) => {
                     "an internal error occurred".to_string()
                 }
                 other => other.to_string(),
@@ -230,6 +239,37 @@ fn conquest_status(error: &tol_world::ConquestError) -> (StatusCode, &'static st
     }
 }
 
+fn social_status(error: &tol_world::SocialError) -> (StatusCode, &'static str) {
+    use tol_world::SocialError as E;
+
+    match error {
+        E::NoSettlement => (StatusCode::NOT_FOUND, "SETTLEMENT_NOT_FOUND"),
+        E::PlayerNotFound => (StatusCode::NOT_FOUND, "PLAYER_NOT_FOUND"),
+        E::SelfTarget => (StatusCode::UNPROCESSABLE_ENTITY, "SELF_TARGET"),
+        E::NotLeader => (StatusCode::FORBIDDEN, "NOT_LEADER"),
+        E::TargetNotLeader => (StatusCode::UNPROCESSABLE_ENTITY, "TARGET_NOT_LEADER"),
+        E::Oathbreaker => (StatusCode::CONFLICT, "OATHBREAKER"),
+        E::TermInvalid => (StatusCode::UNPROCESSABLE_ENTITY, "TERM_INVALID"),
+        E::TributeInvalid => (StatusCode::UNPROCESSABLE_ENTITY, "TRIBUTE_INVALID"),
+        E::TooManyAlliances => (StatusCode::CONFLICT, "TOO_MANY_ALLIANCES"),
+        E::WarBetween => (StatusCode::CONFLICT, "WAR_BETWEEN"),
+        E::AlreadyAllied => (StatusCode::CONFLICT, "ALREADY_ALLIED"),
+        E::ProposalNotFound => (StatusCode::NOT_FOUND, "PROPOSAL_NOT_FOUND"),
+        E::ProposalNotPending => (StatusCode::CONFLICT, "PROPOSAL_NOT_PENDING"),
+        E::NotProposalTarget => (StatusCode::FORBIDDEN, "NOT_PROPOSAL_TARGET"),
+        E::InsufficientResources => (StatusCode::CONFLICT, "INSUFFICIENT_RESOURCES"),
+        E::AllianceNotFound => (StatusCode::NOT_FOUND, "ALLIANCE_NOT_FOUND"),
+        E::NotAllianceParty => (StatusCode::FORBIDDEN, "NOT_ALLIANCE_PARTY"),
+        E::ChatBodyInvalid => (StatusCode::UNPROCESSABLE_ENTITY, "CHAT_BODY_INVALID"),
+        E::ChatRateLimited => (StatusCode::TOO_MANY_REQUESTS, "CHAT_RATE_LIMITED"),
+        E::ChatMuted => (StatusCode::FORBIDDEN, "CHAT_MUTED"),
+        E::ChatForbidden => (StatusCode::FORBIDDEN, "CHAT_FORBIDDEN"),
+        E::MessageNotFound => (StatusCode::NOT_FOUND, "MESSAGE_NOT_FOUND"),
+        E::AlreadyReported => (StatusCode::CONFLICT, "ALREADY_REPORTED"),
+        E::Database(_) | E::Corrupt(_) => (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR"),
+    }
+}
+
 fn kingdom_status(error: &tol_world::KingdomError) -> (StatusCode, &'static str) {
     use tol_world::KingdomError as E;
 
@@ -253,6 +293,8 @@ fn kingdom_status(error: &tol_world::KingdomError) -> (StatusCode, &'static str)
         E::Unfair => (StatusCode::CONFLICT, "UNFAIR_WAR"),
         E::TargetProtected => (StatusCode::CONFLICT, "TERRITORY_PROTECTED"),
         E::Vassalage => (StatusCode::CONFLICT, "VASSALAGE"),
+        E::Allied => (StatusCode::CONFLICT, "ALLIED"),
+        E::Backstab => (StatusCode::CONFLICT, "BACKSTAB_COOLDOWN"),
         E::WarNotFound => (StatusCode::NOT_FOUND, "WAR_NOT_FOUND"),
         E::WarNotActive => (StatusCode::CONFLICT, "WAR_NOT_ACTIVE"),
         E::TreatyNotFound => (StatusCode::NOT_FOUND, "TREATY_NOT_FOUND"),
@@ -273,6 +315,9 @@ fn military_status(error: &tol_world::MilitaryError) -> (StatusCode, &'static st
         MilitaryError::Economy(inner) => economy_status(inner),
         MilitaryError::Conquest(inner) => conquest_status(inner),
         MilitaryError::NoWar => (StatusCode::CONFLICT, "NO_WAR"),
+        MilitaryError::NoLiveBattle => (StatusCode::NOT_FOUND, "NO_LIVE_BATTLE"),
+        MilitaryError::OrderRateLimited => (StatusCode::TOO_MANY_REQUESTS, "ORDER_RATE_LIMITED"),
+        MilitaryError::OrderRejected(_) => (StatusCode::UNPROCESSABLE_ENTITY, "ORDER_REJECTED"),
         MilitaryError::ArmyNotFound => (StatusCode::NOT_FOUND, "ARMY_NOT_FOUND"),
         MilitaryError::BattleNotFound => (StatusCode::NOT_FOUND, "BATTLE_NOT_FOUND"),
         MilitaryError::ArmyNotIdle => (StatusCode::CONFLICT, "ARMY_NOT_IDLE"),

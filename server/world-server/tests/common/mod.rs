@@ -53,7 +53,9 @@ pub async fn harness_with(territory: TerritoryConfig) -> Option<Harness> {
     .await
     .expect("world");
     let clock = Arc::new(ManualClock::new(Utc::now() + TimeDelta::hours(25)));
-    let service = WorldService::new(pool.clone(), world, economy).with_clock(clock.clone());
+    let service = WorldService::new(pool.clone(), world, economy)
+        .with_clock(clock.clone())
+        .with_manual_live();
     Some(Harness {
         pool,
         service,

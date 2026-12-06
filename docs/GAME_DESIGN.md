@@ -98,6 +98,13 @@ Balance lives in `MilitaryConfig` (`shared/game-config`) and can be overridden t
 - **The Chronicle** records founding, claims, wars, sieges, captures, liberations, treaties and collapses as narrated history that is never overwritten.
 - **Comeback**: refuge bonuses, restitution discounts and war exhaustion make losing meaningful but recoverable. Every protection has a clear rule and an expiry, and none is a way to avoid war entirely.
 
+## Real-time battles and diplomacy (Phase 5)
+
+- **Every clash is a match.** Wars only exist between rivals within range, so an arrival is the matchmaking: instant, nearby, and between exactly the armies involved. Unwatched fights resolve headless in the same engine, so waiting never happens.
+- **Epic:** three squad kinds with counters, abilities, flanking and retreat, 20 ticks per second, three-minute battles. **Fair:** server-authoritative, identical information, rate-limited validated orders, deterministic replays.
+- **Wars are 1-2 days** with a truce afterward so players can recover; alliances need an equal escrowed pledge agreed in chat and are hard to abuse.
+- Chat, leaderboards (territory, economy, combat with farming caps) and the chronicle tie the world's story together.
+
 ## Social systems
 
 Phase II and III:
@@ -137,4 +144,4 @@ Not yet implemented:
 - Alliances, chat, leaderboards, and real-time battles.
 - Client authentication, map interaction, and live streaming.
 
-Phases III (economy, buildings), IV (armies, movement, combat) and -5 (homelands, provinces, sieges, kingdoms, chronicle) are implemented. Phase V adds chat, leaderboards, and real-time battles on top of this territorial model.
+Phases III (economy, buildings), IV (armies, movement, combat) and -5 (homelands, provinces, sieges, kingdoms, chronicle) are implemented. Phase V (chat, alliances, leaderboards, real-time battles) is implemented on top of it. Phase VI is the client.

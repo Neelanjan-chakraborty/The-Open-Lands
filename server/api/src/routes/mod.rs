@@ -19,8 +19,10 @@ use crate::{config::AppConfig, state::AppState};
 pub mod auth;
 pub mod economy;
 pub mod health;
+pub mod live;
 pub mod military;
 pub mod player;
+pub mod social;
 pub mod territory;
 pub mod world;
 pub mod world_state;
@@ -75,8 +77,27 @@ fn api_routes() -> Router<AppState> {
         .route("/armies/{id}", delete(military::disband))
         .route("/armies/{id}/reinforce", post(military::reinforce))
         .route("/armies/{id}/move", post(military::move_army))
+        .route("/battles/live/ws", get(live::battle_socket))
         .route("/battles", get(military::battles))
         .route("/battles/{id}", get(military::battle))
+        .route(
+            "/chat/messages",
+            get(social::messages).post(social::post_message),
+        )
+        .route("/chat/messages/{id}/report", post(social::report))
+        .route("/alliances", get(social::alliances))
+        .route("/alliances/proposals", post(social::propose_alliance))
+        .route(
+            "/alliances/proposals/{id}/accept",
+            post(social::accept_alliance),
+        )
+        .route(
+            "/alliances/proposals/{id}/answer",
+            post(social::answer_proposal),
+        )
+        .route("/alliances/{id}/dissolve", post(social::dissolve))
+        .route("/alliances/{id}/break", post(social::break_alliance))
+        .route("/leaderboards/{board}", get(social::leaderboard))
         .route("/homeland", get(world_state::homeland))
         .route("/provinces", get(world_state::provinces))
         .route("/provinces/{q}/{r}", get(world_state::province))

@@ -164,7 +164,7 @@ impl WorldService {
         )
     }
 
-    async fn leader_of(
+    pub(crate) async fn leader_of(
         tx: &mut Transaction<'static, Postgres>,
         player: Uuid,
     ) -> Result<(Option<Uuid>, bool), sqlx::Error> {
@@ -248,6 +248,24 @@ impl WorldService {
         .await?;
         if blocked {
             return Err(KingdomError::TruceActive);
+        }
+        if self.allied(&mut tx, declarer, target, now).await? {
+            return Err(KingdomError::Allied);
+        }
+        let (betrayed,): (bool,) = sqlx::query_as(
+            "SELECT EXISTS (SELECT 1 FROM alliances WHERE status = 'broken' AND broken_by = $1 \
+             AND ended_at > $3 AND ((war_side_has(a_player_id, a_kingdom_id, $1) \
+               AND war_side_has(b_player_id, b_kingdom_id, $2)) \
+             OR (war_side_has(a_player_id, a_kingdom_id, $2) \
+               AND war_side_has(b_player_id, b_kingdom_id, $1))))",
+        )
+        .bind(declarer)
+        .bind(target)
+        .bind(now - TimeDelta::hours(self.economy().social.backstab_cooldown_hours))
+        .fetch_one(&mut *tx)
+        .await?;
+        if betrayed {
+            return Err(KingdomError::Backstab);
         }
         for player in [declarer, target] {
             let (count,): (i64,) = sqlx::query_as(

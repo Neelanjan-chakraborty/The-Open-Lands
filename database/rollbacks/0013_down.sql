@@ -1,0 +1,7 @@
+DROP FUNCTION IF EXISTS allied_players(UUID, UUID, TIMESTAMPTZ);
+DROP TABLE IF EXISTS alliances;
+DROP TABLE IF EXISTS alliance_proposals;
+ALTER TABLE players DROP COLUMN IF EXISTS oathbreaker_until;
+DROP TABLE IF EXISTS chat_reports;
+DROP TABLE IF EXISTS chat_mutes;
+DROP TABLE IF EXISTS chat_messages;

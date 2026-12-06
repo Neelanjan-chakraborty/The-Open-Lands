@@ -414,7 +414,7 @@ Rules:
 - Recruits appear at the settlement. Reinforcement only works for an idle army standing on the settlement tile. Both set a short `ready_at` cooldown.
 - Movement: one order per idle, ready army, to a land tile within 12 hexes. Cost uses A\* over deterministic terrain (mountains and swamps are slow, water is impassable); speed is the slowest unit in the army; `arrives_at = now + route time`.
 - Arrival: an unowned or own tile stations the army (and records *intel* on that province). Hostile land needs an **active war** with its owner, otherwise the army is repelled; protected land also repels. Otherwise a battle is fought against the owner's idle armies on that tile, plus free militia and fortification on a homeland settlement tile. Enemy armies standing on land that is not theirs can also be fought (this is how an occupier is beaten) when the two sides are at war.
-- Outcome: defender strength gets terrain and fortification bonuses; both sides get seeded ±10% variance (seed = world seed, army, tile, arrival time). The loser is wiped out; the winner loses a share that grows with how close the fight was. A winning attacker plunders 20% of the defender's stockpile (bounded by their free storage; resources are conserved). A battle **never transfers land by itself**: territory only changes hands through the siege lifecycle below. A homeland yields plunder only once per occupation.
+- Resolution: **every clash is fought by the deterministic real-time engine** (`tol_core::realtime`), seeded from the world seed, army, tile and arrival time. If nobody is connected it runs headless and instantly, so no one ever waits; if a participant is connected it is held open as a *live battle* (below). Defenders get terrain, fortification and free militia on a homeland settlement tile. The loser is routed (lost) unless it *retreated* in time; survivors are applied exactly. A winner plunders 20% of the loser's stockpile (bounded by free storage; resources are conserved). A battle never transfers land.
 - Winning armies get a battle cooldown before their next order.
 
 | Endpoint | Purpose |
@@ -425,9 +425,45 @@ Rules:
 | `POST /api/v1/armies/{id}/move` | `{ "q": 3, "r": 4 }` → `{ "army" }` with `status: "moving"` and `arrives_at` |
 | `DELETE /api/v1/armies/{id}` | Disband an idle army → `{ "army_id", "economy" }` |
 | `GET /api/v1/battles?limit=20` | Reports where the player attacked or defended |
-| `GET /api/v1/battles/{id}` | One report (all replay inputs, `role`, losses, `plunder`; `tile_captured` and `settlement_fell` are always false since Phase -5) |
+| `GET /api/v1/battles/{id}` | One report: replay inputs, `mode` (`auto` legacy, `sim`, `live`), `ticks`, `commands` (the human order log), `role`, losses, `plunder`. `tile_captured` and `settlement_fell` are always false since Phase -5 |
 
 Errors: `404 ARMY_NOT_FOUND`, `404 BATTLE_NOT_FOUND`, `409 ARMY_NOT_IDLE`, `409 ARMY_NOT_READY`, `409 ARMY_NOT_AT_SETTLEMENT`, `409 SUPPLY_EXCEEDED`, `409 TERRITORY_PROTECTED`, `409 INSUFFICIENT_RESOURCES`, `422 INVALID_TROOPS`, `422 INVALID_DESTINATION`, `422 IMPASSABLE`, `422 UNREACHABLE`, `422 SAME_TILE`, `422 VALIDATION_FAILED`.
+
+## Real-time battles
+
+Matchmaking is the war itself: when an army reaches hostile land (or enemy armies on contested ground) under an active war, the fight opens **immediately**, between exactly those armies, which are always within map range because wars require proximity. There is no queue.
+
+- **Headless (default):** nobody connected → fought instantly with AI commanders; the report has `mode: "sim"`.
+- **Live:** a participant connected at the moment of the clash → both armies are frozen (`status: "fighting"`), the fight runs at 20 ticks per second for at most 3 minutes, and a human can take over their side at any moment (the AI commands it until then). The report has `mode: "live"` and the ordered command log in `commands`, so the fight replays exactly.
+- **Fair by construction:** the server owns the simulation; clients send only orders (`advance`, `hold`, `retreat`, `focus`, `move_to`, and each squad's ability). Orders are validated, limited to 10 per second, applied at the next server tick, and logged. Both sides receive identical full-state snapshots, and the same rules, terrain bonuses and counters apply to both. Rock-paper-scissors counters (spears beat horse, horse beat archers, archers beat spears) and abilities (shield wall, volley, charge) reward tactics.
+- **Recovery:** inputs and accepted orders are stored as they happen; after a crash the API and scheduler finish open battles by replaying them.
+
+`GET /api/v1/battles/live/ws` upgrades to a WebSocket (send the normal `Authorization` header). Connecting marks you present. Server messages: `{"type":"waiting"}`, `{"type":"battle","battle_id","side","snapshot"}`, `{"type":"snapshot","battle_id","snapshot"}`, `{"type":"finished"}`, `{"type":"error","message"}`. Client message: `{"squad":"cavalry","action":{"type":"order","order":{"type":"retreat"}}}` or `{"squad":"archer","action":{"type":"ability"}}`; orders `advance`, `hold`, `retreat`, `focus{target}`, `move_to{x,y}` (arena 4000 x 2400). Lightyear is not used: it needs the Bevy client, so the transport sits behind the same snapshot/order messages and can be swapped in Phase 6.
+
+## Chat
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /api/v1/chat/messages` | `{ "channel": {"type":"global"} \| {"type":"kingdom"} \| {"type":"direct","player_id"}, "body" }` |
+| `GET /api/v1/chat/messages?channel=global\|kingdom\|direct&player_id=&after=&limit=` | Oldest first; only participants can read a channel |
+| `POST /api/v1/chat/messages/{id}/report` | `{ "reason"? }` |
+
+Messages are 1-280 plain characters, at most 5 per 10 seconds per player. Several distinct reporters within an hour auto-mute the sender for an hour; `WorldService::mute_player` is the moderation hook for tools. Errors: `CHAT_BODY_INVALID`, `CHAT_RATE_LIMITED`, `CHAT_MUTED`, `CHAT_FORBIDDEN`, `MESSAGE_NOT_FOUND`, `ALREADY_REPORTED`.
+
+## Alliances (kingdom diplomacy)
+
+An alliance is between two *sides*: a kingdom (led by its ruler) or a lone player. It is agreed through chat and backed by an **equal tribute** both leaders lock in escrow.
+
+1. `POST /alliances/proposals` `{ "target_player_id", "tribute": {food,wood,stone,gold}, "term_hours" }` locks the proposer's pledge at once and posts an `alliance_proposal` message in their direct chat. Terms are 24-720 hours; tribute is at most 500 per resource and must be positive.
+2. `POST /alliances/proposals/{id}/accept` (the other leader) locks the same pledge and seals the pact (`alliance_response` in chat). `POST /alliances/proposals/{id}/answer` declines (target) or cancels (proposer); an unanswered offer expires after 24 hours. All of these return the escrow in full.
+3. Effects: allies cannot declare war on each other, their armies are welcome on allied land (no battle), and the pact is chronicled.
+4. Ending: it expires at its term and both pledges are refunded; `POST /alliances/{id}/dissolve` ends it by mutual agreement (both must call) with full refunds; `POST /alliances/{id}/break` ends it at a price.
+
+**Anti-exploit rules.** The tribute is capped and refunded in full on every clean ending, so escrow can neither move wealth nor protect it for long. A pact-breaker's pledge is **half destroyed** and half goes to the wronged side, so shuttling resources between alt accounts always loses value. A breaker becomes an *oathbreaker* (no new pacts for 7 days) and cannot declare war on the betrayed side for 24 hours. At most 2 alliances per side, none while at war or under truce with each other, none between members of one kingdom, and every rule is re-checked when an offer is accepted. Errors: `TRIBUTE_INVALID`, `TERM_INVALID`, `OATHBREAKER`, `TOO_MANY_ALLIANCES`, `WAR_BETWEEN`, `ALREADY_ALLIED`, `PROPOSAL_NOT_PENDING`, `NOT_PROPOSAL_TARGET`, `TARGET_NOT_LEADER`, `ALLIED`, `BACKSTAB_COOLDOWN`. `GET /api/v1/alliances` lists pacts and proposals.
+
+## Leaderboards
+
+`GET /api/v1/leaderboards/{territory|economy|combat}?limit=` returns the top entries and the caller's own rank. Territory counts owned tiles; economy is settlement level and building levels; combat counts victories (attack or defence) in the last 7 days, **at most 3 scoring wins per opponent per day**, so farming a friend or an alt earns nothing extra.
 
 ## Territory: homelands, provinces, sieges, kingdoms
 

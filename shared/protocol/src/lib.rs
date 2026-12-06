@@ -8,6 +8,7 @@ pub mod economy;
 pub mod error;
 pub mod military;
 pub mod player;
+pub mod social;
 pub mod territory;
 pub mod world;
 pub mod world_state;
@@ -24,6 +25,11 @@ pub use military::{
     DisbandResponse, MoveArmyRequest, MoveArmyResponse, RecruitRequest, ReinforceRequest,
 };
 pub use player::PlayerProfile;
+pub use social::{
+    AllianceDto, AllianceProposalDto, AlliancesResponse, ChatChannelDto, ChatMessageDto,
+    DissolveResponse, LeaderboardEntryDto, LeaderboardResponse, MessagesResponse,
+    PostMessageRequest, ProposeAllianceRequest, ReportRequest,
+};
 pub use territory::{
     ClaimTileRequest, ClaimTileResponse, FoundSettlementRequest, FoundSettlementResponse,
     ResourceInventoryResponse, ResourceStockDto, SettlementDto, TerritoryResponse,

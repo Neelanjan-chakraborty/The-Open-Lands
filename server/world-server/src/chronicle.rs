@@ -139,6 +139,9 @@ impl WorldService {
             ),
             "vassalage_sworn" => format!("{from_kingdom:?} bent the knee to {to_kingdom:?}."),
             "peace_signed" => format!("{actor} and {to} signed a peace."),
+            "alliance_formed" => format!("{actor} and {to} sealed an alliance."),
+            "alliance_ended" => format!("The alliance between {actor} and {to} ran its course."),
+            "alliance_broken" => format!("{actor} broke their pact with {to}."),
             "reconciled" => {
                 "The registrars repaired a discrepancy in the land records.".to_string()
             }
