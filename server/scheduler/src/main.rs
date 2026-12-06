@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use sqlx::{PgPool, postgres::PgPoolOptions};
-use tol_config::WorldConfig;
-use tol_world::ensure_world;
+use tol_config::{EconomyConfig, WorldConfig};
+use tol_world::{WorldService, ensure_world};
 use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
 
@@ -60,6 +60,8 @@ struct TickStats {
     players: i64,
     settlements: i64,
     pruned_events: u64,
+    completed_players: usize,
+    resolved_arrivals: usize,
 }
 
 #[tokio::main]
@@ -88,6 +90,12 @@ async fn main() -> anyhow::Result<()> {
         .await
         .context("failed to ensure the default world")?;
 
+    let service = WorldService::new(
+        pool.clone(),
+        world.clone(),
+        EconomyConfig::from_env().context("invalid economy configuration")?,
+    );
+
     tracing::info!(
         world = %world.name,
         world_id = %world.id,
@@ -96,7 +104,7 @@ async fn main() -> anyhow::Result<()> {
     );
 
     if config.run_once {
-        let stats = tick(&pool, world.id, config.event_retention_days).await?;
+        let stats = tick(&pool, &service, world.id, config.event_retention_days).await?;
         tracing::info!(
             expired_protections = stats.expired_protections,
             materialized_chunks = stats.materialized_chunks,
@@ -104,6 +112,8 @@ async fn main() -> anyhow::Result<()> {
             players = stats.players,
             settlements = stats.settlements,
             pruned_events = stats.pruned_events,
+            completed_players = stats.completed_players,
+            resolved_arrivals = stats.resolved_arrivals,
             "single scheduler tick complete"
         );
         return Ok(());
@@ -119,7 +129,7 @@ async fn main() -> anyhow::Result<()> {
                 break;
             }
             _ = interval.tick() => {
-                match tick(&pool, world.id, config.event_retention_days).await {
+                match tick(&pool, &service, world.id, config.event_retention_days).await {
                     Ok(stats) => tracing::info!(
                         expired_protections = stats.expired_protections,
                         materialized_chunks = stats.materialized_chunks,
@@ -127,6 +137,11 @@ async fn main() -> anyhow::Result<()> {
                         players = stats.players,
                         settlements = stats.settlements,
                         pruned_events = stats.pruned_events,
+                        completed_players = stats.completed_players,
+                        resolved_arrivals = stats.resolved_arrivals,
+            resolved_arrivals = stats.resolved_arrivals,
+            completed_players = stats.completed_players,
+            resolved_arrivals = stats.resolved_arrivals,
                         "scheduler tick complete"
                     ),
                     Err(error) => tracing::error!(error = ?error, "scheduler tick failed"),
@@ -140,6 +155,7 @@ async fn main() -> anyhow::Result<()> {
 
 async fn tick(
     pool: &PgPool,
+    service: &WorldService,
     world_id: Uuid,
     event_retention_days: i32,
 ) -> anyhow::Result<TickStats> {
@@ -188,6 +204,16 @@ async fn tick(
             .context("failed to prune old game events")?
             .rows_affected();
 
+    let completed_players = service
+        .complete_due_for_all(500)
+        .await
+        .context("failed to complete due construction")?;
+
+    let resolved_arrivals = service
+        .resolve_due_arrivals()
+        .await
+        .context("failed to resolve army arrivals")?;
+
     Ok(TickStats {
         expired_protections,
         materialized_chunks,
@@ -195,6 +221,8 @@ async fn tick(
         players,
         settlements,
         pruned_events,
+        completed_players,
+        resolved_arrivals,
     })
 }
 

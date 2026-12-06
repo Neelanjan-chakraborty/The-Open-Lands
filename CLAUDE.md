@@ -1,0 +1,59 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project
+
+The Open Lands: a self-hosted, persistent, shared-world hex strategy game in Rust. Bevy Android client, Axum + PostgreSQL backend, one Cargo workspace (edition 2024, toolchain pinned to 1.97.1 in `rust-toolchain.toml`). Currently at the "Phase II territory" stage (settlements, claiming, resources); production/buildings/armies are not built yet. `docs/` holds ARCHITECTURE, API, DATABASE, GAME_DESIGN and DECISIONS (ADRs) — update the relevant doc when changing endpoints, schema, or rules.
+
+## Commands
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo test -p tol-core hex::          # one crate / one test path
+cargo test -p tol-core <test_name> -- --nocapture
+
+docker compose up -d postgres         # DB only, for running services from the host
+export DATABASE_URL=postgres://tol:tol_dev_password@localhost:5432/tol
+export JWT_SECRET=dev-only-change-me-0123456789abcdef0123456789abcdef
+cargo run -p tol-api                  # :8080; runs embedded migrations + ensure_world on startup
+cargo run -p tol-scheduler            # RUN_ONCE=true for a single tick
+cargo run -p tol-worldgen -- chunk 0 0   # DB-free terrain inspector (info | chunk | tile, --format json)
+cargo run -p tol-client               # desktop Bevy client
+docker compose up --build             # full stack (config from .env, copy .env.example)
+```
+
+Android: `cargo ndk -t arm64-v8a -P 26 -o client/android-game/android/app/src/main/jniLibs build -p tol-client --release`, then `./gradlew assembleDebug` in `client/android-game/android` (see `docs/ANDROID_BUILD.md`). `client/android-game/android` is excluded from the workspace.
+
+Unit tests are inline `#[cfg(test)]` (`tol-core`, `tol-config`, `tol-protocol`, `tol-api` auth). `server/world-server/tests/{economy_flow,military_flow}.rs` are live-PostgreSQL suites that silently skip unless `DATABASE_URL` is set (run with Postgres up: `cargo test -p tol-world`). They move time with `ManualClock`; use `WorldService::with_clock`, never `now()` in SQL, for game time. After adding a migration, `touch` a Rust file that uses `sqlx::migrate!` so it is re-embedded.
+
+## Architecture
+
+Crate names differ from directory names:
+
+| Dir | Crate | Role |
+| --- | --- | --- |
+| `shared/game-model` | `tol-model` | Domain types, stable IDs |
+| `shared/game-config` | `tol-config` | Validated world/protection/economy config |
+| `shared/game-core` | `tol-core` | Pure logic: hex math, worldgen, economy, claim rules (no I/O) |
+| `shared/protocol` | `tol-protocol` | JSON DTOs shared by client and server |
+| `server/world-server` | `tol-world` | `WorldService`: chunk materialization/persistence |
+| `server/api` | `tol-api` | Axum lib + bin; auth, routes, middleware |
+| `server/scheduler` | `tol-scheduler` | Periodic tick: protection expiry, settlement counts, event retention |
+| `tools/world-generator` | `tol-worldgen` | CLI inspector |
+| `client/android-game` | `tol-client` | Bevy client (cdylib for Android + desktop bin); not yet wired to the API |
+
+Key design points that span files:
+
+- **Server-authoritative, rules in `tol-core`.** Handlers in `server/api/src/routes/` validate input, call pure rules from `tol-core`, and persist via SQLx with explicit SQL (no ORM). Wire types live in `tol-protocol` and are shared with the client.
+- **Deterministic, chunk-independent worldgen.** Terrain is a pure function of `(seed, q, r)`, so identical on client/server/CLI. `WorldService` lazily materializes a chunk on first access and persists it with `ON CONFLICT DO NOTHING` (idempotent). Terrain columns are a cache; mutable state (ownership, protection) lives on the persisted `world_tiles` row.
+- **Economy = lazy settle.** `server/world-server/src/economy.rs`: every economy command (and `claim_tile`) locks the player's `player_resources` rows, completes due `construction_queue` items in order (accruing to each boundary), then accrues to DB `now()`. Lock order is resources → settlement → queue → tiles; keep it. Balance data lives in `EconomyConfig::default()`; pure math in `tol-core::economy`.
+- **Military.** `server/world-server/src/military.rs`: arrivals resolve lazily in `(arrives_at, id)` order under a per-world advisory lock; battles are pure `tol-core::combat::resolve` over inputs stored in `battles`. Lock order: battle lock → both players' `player_resources` → armies → tiles. Stored `production_per_hour` is a *net* rate (can be negative from army upkeep).
+- **Ownership ledger.** `territory_ownership` is an append-only ledger; current owner is denormalized onto `world_tiles`. `game_events` is an append-only audit trail. Keep both in sync inside the same transaction.
+- **Config precedence.** The world is created on first startup from env (`WORLD_SEED`, `WORLD_WIDTH`, …); afterward the DB `worlds` row wins. Production rejects a `JWT_SECRET` with the `dev-only` prefix.
+- **Migrations** in `database/migrations/` are embedded and run by both the API and scheduler on startup. Add new numbered files rather than editing applied ones.
+- **Auth:** Argon2id (hashing on blocking threads) + stateless HS256 JWT carrying `sub` (user) and `pid` (player). No refresh/revocation yet.
+- **Real-time:** Lightyear 0.31 is pinned in workspace deps but intentionally unused; everything is REST for now. Economy accrual is computed from elapsed time (supports offline progress), not per-tick simulation.
+- Run a single scheduler replica (ticks are not leader-elected).

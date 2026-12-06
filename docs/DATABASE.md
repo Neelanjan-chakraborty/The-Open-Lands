@@ -138,7 +138,7 @@ The player's capital. Phase 2 allows one settlement per player.
 | `player_id` UUID FK UNIQUE | Cascades with the player |
 | `tile_id` BIGINT FK UNIQUE | The settlement tile |
 | `name` TEXT | 1–32 characters after protocol validation |
-| `level` INTEGER | Starts at 1 |
+| `level` INTEGER | Starts at 1; `CHECK (level <= 10)`; raised by settlement upgrades |
 | `founded_at` TIMESTAMPTZ | Founding time |
 
 Founding also grants and protects the surrounding claimable tiles and inserts their ledger rows.
@@ -153,10 +153,61 @@ One row per player and resource kind.
 | `world_id` UUID FK | World scope |
 | `amount` BIGINT | Non-negative stock |
 | `capacity` BIGINT | Positive storage cap |
-| `production_per_hour` BIGINT | Non-negative rate; zero until Phase 3 production |
-| `updated_at` TIMESTAMPTZ | Last mutation |
+| `production_per_hour` BIGINT | Effective **net** hourly rate (buildings × happiness − army food upkeep); may be negative (migration 0006) |
+| `accrual_remainder` BIGINT | Sub-unit remainder in unit-seconds (`0..3600`) so settling never loses production |
+| `updated_at` TIMESTAMPTZ | Accrual cursor; advances in whole seconds |
 
 Registration inserts the configured starting inventory. Reads heal missing rows from configuration. Claims deduct gold with a conditional `UPDATE ... WHERE amount >= cost`, so concurrent claims cannot overspend.
+
+### `buildings`
+
+Completed buildings. `tile_id` is unique, so a tile holds at most one building.
+
+| Column | Notes |
+| --- | --- |
+| `id` UUID PK | UUID v7 |
+| `world_id`, `player_id`, `settlement_id` | Scope FKs |
+| `tile_id` BIGINT FK UNIQUE | Occupied tile |
+| `kind` SMALLINT | `BuildingKind` code (0 farm … 5 storehouse) |
+| `level` INTEGER | `>= 1` |
+
+### `construction_queue`
+
+Pending, completed, and cancelled construction items. `cost` stores the charged cost for refunds. Partial unique indexes allow only one pending `build` per tile, one pending upgrade per building, and one pending settlement upgrade.
+
+| Column | Notes |
+| --- | --- |
+| `kind` TEXT | `build`, `upgrade_building`, `upgrade_settlement` |
+| `building_kind`, `building_id`, `tile_id` | Target; nullable by kind |
+| `target_level` INTEGER | Level reached on completion |
+| `cost` JSONB | `{food, wood, stone, gold}` charged at queue time |
+| `started_at`, `completes_at` | Database-clock timestamps |
+| `status` TEXT | `pending`, `completed`, `cancelled` |
+
+### `armies`
+
+| Column | Notes |
+| --- | --- |
+| `id` UUID PK, `world_id`, `player_id` | Scope |
+| `name` TEXT | Non-blank |
+| `spearmen`, `archers`, `cavalry` INTEGER | Non-negative; the sum must be positive (empty armies are deleted) |
+| `q`, `r` | Current tile, or the departure tile while moving |
+| `status` | `idle` or `moving`; a check constraint requires `dest_q`, `dest_r`, `departed_at`, `arrives_at` exactly when moving |
+| `ready_at` | Cooldown: no new order before this instant |
+
+Partial indexes cover idle armies by tile (defenders) and moving armies by `arrives_at` (due arrivals).
+
+### `battles`
+
+One row per resolved arrival. Stores every replay input (`seed`, `variance_percent`, terrain/fortification percents, attacker/defender/militia troops) beside the result (strengths, loss percents and losses, `tile_captured`, `plunder`). `UNIQUE (attacker_army_id, occurred_at)` makes double resolution impossible.
+
+### Economy locking
+
+Every economy command (and `claim_tile`) takes locks in one order: `player_resources` rows (`FOR UPDATE`) → `settlements` row → due `construction_queue` rows → tiles. The resource lock serializes a player's commands, so charges cannot overspend and a queue item cannot complete twice. Charges still use conditional `UPDATE ... WHERE amount >= cost`.
+
+Military locking: battle advisory lock (`battle:{world}`) → `player_resources` rows of both players, sorted by player → army rows → tile rows. Economy commands take resources first, so the two never form a cycle.
+
+Audit events: `army.recruited`, `army.reinforced`, `army.moved`, `army.arrived`, `army.repelled`, `army.disbanded`, `battle.resolved`, `territory.conquered`, `building.demolished`, `economy.collected`, `building.queued`, `building.completed`, `building.upgrade_queued`, `settlement.upgrade_queued`, `settlement.upgraded`, `construction.cancelled`.
 
 ## Read patterns
 

@@ -1,8 +1,8 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 use chrono::{DateTime, Utc};
 use sqlx::{FromRow, PgPool, Postgres, QueryBuilder, Transaction};
-use tol_config::WorldConfig;
+use tol_config::{EconomyConfig, WorldConfig};
 use tol_core::{hex, rules, worldgen};
 use tol_model::{
     AxialCoord, ChunkCoord, KingdomId, PlayerId, ResourceKind, Settlement, SettlementId,
@@ -10,18 +10,41 @@ use tol_model::{
 };
 use uuid::Uuid;
 
-use crate::{TerritoryError, WorldError, WorldRecord};
+use crate::{Clock, EconomyError, SystemClock, TerritoryError, WorldError, WorldRecord};
 
 #[derive(Debug, Clone)]
 pub struct WorldService {
     pool: PgPool,
     world: WorldRecord,
+    economy: Arc<EconomyConfig>,
+    clock: Arc<dyn Clock>,
 }
 
 impl WorldService {
     #[must_use]
-    pub fn new(pool: PgPool, world: WorldRecord) -> Self {
-        Self { pool, world }
+    pub fn new(pool: PgPool, world: WorldRecord, economy: EconomyConfig) -> Self {
+        Self {
+            pool,
+            world,
+            economy: Arc::new(economy),
+            clock: Arc::new(SystemClock),
+        }
+    }
+
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    #[must_use]
+    pub fn now(&self) -> DateTime<Utc> {
+        self.clock.now()
+    }
+
+    #[must_use]
+    pub fn economy(&self) -> &EconomyConfig {
+        &self.economy
     }
 
     #[must_use]
@@ -418,17 +441,42 @@ impl WorldService {
             return Err(TerritoryError::Water);
         }
 
-        let mut transaction = self.pool.begin().await?;
-        let settlement_coords = self.settlement_coords(&mut transaction).await?;
+        let (mut transaction, settlement_level) = self
+            .begin_settled_for_claim(player_id)
+            .await
+            .map_err(|error| match error {
+                EconomyError::SettlementNotFound => TerritoryError::NoSupplyConnection,
+                EconomyError::Database(error) => TerritoryError::Database(error),
+                other => TerritoryError::Database(sqlx::Error::Protocol(other.to_string())),
+            })?;
+        let rows: Vec<(i32, i32)> = sqlx::query_as(
+            r#"
+            SELECT t.q, t.r
+            FROM settlements s
+            JOIN world_tiles t ON t.id = s.tile_id
+            WHERE s.player_id = $1
+            "#,
+        )
+        .bind(player_id.as_uuid())
+        .fetch_all(&mut *transaction)
+        .await?;
+        let settlement_coords = rows
+            .into_iter()
+            .map(|(q, r)| AxialCoord::new(q, r))
+            .collect::<Vec<_>>();
         if settlement_coords.is_empty() {
             return Err(TerritoryError::NoSupplyConnection);
         }
+        let supply_bonus = self
+            .economy()
+            .settlement_level(settlement_level)
+            .map_or(0, |def| def.supply_bonus);
         let distance = settlement_coords
             .iter()
             .map(|settlement| hex::distance(coord, *settlement))
             .min()
             .unwrap_or(i32::MAX);
-        if distance > rules::DEFAULT_MAX_SUPPLY_DISTANCE {
+        if distance > rules::max_supply_distance(supply_bonus) {
             return Err(TerritoryError::TooFarFromSupply);
         }
 
@@ -438,7 +486,7 @@ impl WorldService {
         }
         if target
             .protected_until
-            .is_some_and(|until| until > Utc::now())
+            .is_some_and(|until| until > self.now())
         {
             return Err(TerritoryError::Protected);
         }
@@ -454,7 +502,7 @@ impl WorldService {
         let gold_remaining: Option<(i64,)> = sqlx::query_as(
             r#"
             UPDATE player_resources
-            SET amount = amount - $2, updated_at = now()
+            SET amount = amount - $2
             WHERE player_id = $1 AND resource = $3 AND amount >= $2
             RETURNING amount
             "#,

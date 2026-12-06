@@ -50,3 +50,69 @@ pub enum TerritoryError {
     #[error("not enough gold")]
     InsufficientGold,
 }
+
+/// Gameplay rejections from the economy and construction commands.
+#[derive(Debug, Error)]
+pub enum EconomyError {
+    #[error("database error: {0}")]
+    Database(#[from] sqlx::Error),
+    #[error("settlement not found")]
+    SettlementNotFound,
+    #[error("invalid location")]
+    InvalidLocation,
+    #[error("you do not own that tile")]
+    TileNotOwned,
+    #[error("buildings cannot be placed on water")]
+    Water,
+    #[error("that tile is occupied")]
+    TileOccupied,
+    #[error("building not found")]
+    BuildingNotFound,
+    #[error("that building has construction in progress")]
+    BuildingBusy,
+    #[error("that upgrade is already queued")]
+    AlreadyQueued,
+    #[error("construction item not found")]
+    QueueItemNotFound,
+    #[error("construction item can no longer be cancelled")]
+    QueueItemNotCancellable,
+    #[error(transparent)]
+    Rejected(#[from] tol_core::economy::EconomyRejection),
+    #[error("corrupt economy state: {0}")]
+    Corrupt(&'static str),
+}
+
+/// Gameplay rejections from recruitment, movement, and battle queries.
+#[derive(Debug, Error)]
+pub enum MilitaryError {
+    #[error("database error: {0}")]
+    Database(#[from] sqlx::Error),
+    #[error(transparent)]
+    Economy(#[from] EconomyError),
+    #[error("army not found")]
+    ArmyNotFound,
+    #[error("army is already moving")]
+    ArmyNotIdle,
+    #[error("army is not ready for new orders yet")]
+    ArmyNotReady,
+    #[error("army must be at your settlement")]
+    ArmyNotAtSettlement,
+    #[error("troop counts must be positive and within the order limit")]
+    InvalidTroops,
+    #[error("not enough army supply capacity")]
+    SupplyExceeded,
+    #[error("destination is outside the world")]
+    InvalidDestination,
+    #[error("destination is impassable")]
+    Impassable,
+    #[error("no route to the destination within range")]
+    Unreachable,
+    #[error("army is already there")]
+    SameTile,
+    #[error("that territory is protected")]
+    Protected,
+    #[error("battle not found")]
+    BattleNotFound,
+    #[error("corrupt military state: {0}")]
+    Corrupt(&'static str),
+}

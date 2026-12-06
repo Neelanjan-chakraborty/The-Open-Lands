@@ -26,6 +26,10 @@ pub enum AppError {
     #[error(transparent)]
     Territory(#[from] tol_world::TerritoryError),
     #[error(transparent)]
+    Economy(#[from] tol_world::EconomyError),
+    #[error(transparent)]
+    Military(#[from] tol_world::MilitaryError),
+    #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
 
@@ -94,6 +98,8 @@ impl AppError {
                     (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR")
                 }
             },
+            Self::Economy(error) => economy_status(error),
+            Self::Military(error) => military_status(error),
             Self::World(_) | Self::Internal(_) => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR")
             }
@@ -114,7 +120,83 @@ impl AppError {
                 }
                 other => other.to_string(),
             },
+            Self::Economy(error) => match error {
+                tol_world::EconomyError::Database(_) | tol_world::EconomyError::Corrupt(_) => {
+                    "an internal error occurred".to_string()
+                }
+                other => other.to_string(),
+            },
+            Self::Military(error) => match error {
+                tol_world::MilitaryError::Database(_) | tol_world::MilitaryError::Corrupt(_) => {
+                    "an internal error occurred".to_string()
+                }
+                tol_world::MilitaryError::Economy(
+                    tol_world::EconomyError::Database(_) | tol_world::EconomyError::Corrupt(_),
+                ) => "an internal error occurred".to_string(),
+                other => other.to_string(),
+            },
             Self::Internal(_) => "an internal error occurred".to_string(),
+        }
+    }
+}
+
+fn economy_status(error: &tol_world::EconomyError) -> (StatusCode, &'static str) {
+    use tol_core::economy::EconomyRejection;
+    use tol_world::EconomyError;
+
+    match error {
+        EconomyError::SettlementNotFound => (StatusCode::NOT_FOUND, "SETTLEMENT_NOT_FOUND"),
+        EconomyError::InvalidLocation => (StatusCode::UNPROCESSABLE_ENTITY, "INVALID_LOCATION"),
+        EconomyError::TileNotOwned => (StatusCode::FORBIDDEN, "TILE_NOT_OWNED"),
+        EconomyError::Water => (StatusCode::UNPROCESSABLE_ENTITY, "WATER_TILE"),
+        EconomyError::TileOccupied => (StatusCode::CONFLICT, "TILE_OCCUPIED"),
+        EconomyError::BuildingNotFound => (StatusCode::NOT_FOUND, "BUILDING_NOT_FOUND"),
+        EconomyError::BuildingBusy => (StatusCode::CONFLICT, "BUILDING_BUSY"),
+        EconomyError::AlreadyQueued => (StatusCode::CONFLICT, "ALREADY_QUEUED"),
+        EconomyError::QueueItemNotFound => (StatusCode::NOT_FOUND, "QUEUE_ITEM_NOT_FOUND"),
+        EconomyError::QueueItemNotCancellable => {
+            (StatusCode::CONFLICT, "QUEUE_ITEM_NOT_CANCELLABLE")
+        }
+        EconomyError::Rejected(rejection) => match rejection {
+            EconomyRejection::InsufficientResources => {
+                (StatusCode::CONFLICT, "INSUFFICIENT_RESOURCES")
+            }
+            EconomyRejection::QueueFull => (StatusCode::CONFLICT, "QUEUE_FULL"),
+            EconomyRejection::InsufficientPopulation => {
+                (StatusCode::CONFLICT, "INSUFFICIENT_POPULATION")
+            }
+            EconomyRejection::MaxLevel => (StatusCode::CONFLICT, "MAX_LEVEL"),
+            EconomyRejection::RequirementUnmet => {
+                (StatusCode::CONFLICT, "UPGRADE_REQUIREMENT_UNMET")
+            }
+        },
+        EconomyError::Database(_) | EconomyError::Corrupt(_) => {
+            (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR")
+        }
+    }
+}
+
+fn military_status(error: &tol_world::MilitaryError) -> (StatusCode, &'static str) {
+    use tol_world::MilitaryError;
+
+    match error {
+        MilitaryError::Economy(inner) => economy_status(inner),
+        MilitaryError::ArmyNotFound => (StatusCode::NOT_FOUND, "ARMY_NOT_FOUND"),
+        MilitaryError::BattleNotFound => (StatusCode::NOT_FOUND, "BATTLE_NOT_FOUND"),
+        MilitaryError::ArmyNotIdle => (StatusCode::CONFLICT, "ARMY_NOT_IDLE"),
+        MilitaryError::ArmyNotReady => (StatusCode::CONFLICT, "ARMY_NOT_READY"),
+        MilitaryError::ArmyNotAtSettlement => (StatusCode::CONFLICT, "ARMY_NOT_AT_SETTLEMENT"),
+        MilitaryError::SupplyExceeded => (StatusCode::CONFLICT, "SUPPLY_EXCEEDED"),
+        MilitaryError::Protected => (StatusCode::CONFLICT, "TERRITORY_PROTECTED"),
+        MilitaryError::InvalidTroops => (StatusCode::UNPROCESSABLE_ENTITY, "INVALID_TROOPS"),
+        MilitaryError::InvalidDestination => {
+            (StatusCode::UNPROCESSABLE_ENTITY, "INVALID_DESTINATION")
+        }
+        MilitaryError::Impassable => (StatusCode::UNPROCESSABLE_ENTITY, "IMPASSABLE"),
+        MilitaryError::Unreachable => (StatusCode::UNPROCESSABLE_ENTITY, "UNREACHABLE"),
+        MilitaryError::SameTile => (StatusCode::UNPROCESSABLE_ENTITY, "SAME_TILE"),
+        MilitaryError::Database(_) | MilitaryError::Corrupt(_) => {
+            (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR")
         }
     }
 }
@@ -128,6 +210,18 @@ impl IntoResponse for AppError {
         }
         if let Self::World(error @ tol_world::WorldError::Database(_)) = &self {
             tracing::error!(error = ?error, "world service database failure");
+        }
+        if let Self::Economy(
+            error @ (tol_world::EconomyError::Database(_) | tol_world::EconomyError::Corrupt(_)),
+        ) = &self
+        {
+            tracing::error!(error = ?error, "economy failure");
+        }
+        if let Self::Military(
+            error @ (tol_world::MilitaryError::Database(_) | tol_world::MilitaryError::Corrupt(_)),
+        ) = &self
+        {
+            tracing::error!(error = ?error, "military failure");
         }
         if let Self::Territory(error @ tol_world::TerritoryError::Database(_)) = &self {
             tracing::error!(error = ?error, "territory database failure");

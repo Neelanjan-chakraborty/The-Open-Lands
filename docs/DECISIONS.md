@@ -95,3 +95,20 @@
 **Context:** Ticks should continue independently of request traffic and be restartable.
 
 **Consequences:** One more process to deploy and monitor. Run a single scheduler replica unless ticks are made idempotent and leader-elected. The scheduler shares migrations and world initialization with the API.
+
+## ADR-013: Lazy settle with completion-boundary accrual
+
+**Decision:** Resource accrual and construction completion happen lazily inside each command's transaction, not on a per-tick job. A command locks the player's resource rows, completes due queue items in `completes_at` order (accruing to each boundary first), then accrues to the database clock. A persisted sub-unit remainder keeps accrual exact under any poll frequency.
+
+**Context:** The game must progress while players are offline, survive restarts, and never trust a client clock. Rates change when buildings finish, so naive "elapsed × current rate" would misattribute production.
+
+**Consequences:** No in-memory timers; all state is in PostgreSQL. Commands from one player serialize on the resource-row lock, so overspending and double-completion are impossible. The scheduler's sweep only calls the same settle path for players with due items. Lock order is resources → settlement → queue → tiles.
+
+## ADR-014: Injected clock and lazy, ordered battle resolution
+
+**Decision:** Server time comes from a `Clock` trait (`SystemClock` in production, `ManualClock` in tests). Army arrivals are resolved lazily and in `(arrives_at, id)` order under a world-wide advisory lock; each player involved is first settled to the arrival instant. Combat is a pure function of inputs stored with the report, seeded from world seed, army, tile, and arrival time.
+
+**Context:** Outcomes must be reproducible, never client-supplied, and safe under concurrent requests and restarts. Tests need to move time without editing rows.
+
+**Consequences:** Any request or scheduler tick can advance the world, with no background timers in memory. Battles serialize per world, which is fine at current scale but is the first thing to shard if contention appears. Upkeep and rate changes are exact to the arrival instant because both players are settled there.
+

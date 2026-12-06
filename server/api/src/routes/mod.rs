@@ -2,7 +2,7 @@ use axum::{
     Router,
     extract::DefaultBodyLimit,
     http::{HeaderName, HeaderValue, Method, header},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use tower::ServiceBuilder;
 use tower_governor::{
@@ -17,7 +17,9 @@ use tower_http::{
 use crate::{config::AppConfig, state::AppState};
 
 pub mod auth;
+pub mod economy;
 pub mod health;
+pub mod military;
 pub mod player;
 pub mod territory;
 pub mod world;
@@ -56,9 +58,23 @@ fn api_routes() -> Router<AppState> {
         .route("/auth/register", post(auth::register))
         .route("/auth/login", post(auth::login))
         .route("/player/profile", get(player::profile))
-        .route("/player/resources", get(territory::resources))
+        .route("/player/resources", get(economy::resources))
+        .route("/economy", get(economy::snapshot))
+        .route("/economy/collect", post(economy::collect))
+        .route("/buildings", get(economy::buildings).post(economy::build))
+        .route("/buildings/{id}", delete(economy::demolish))
+        .route("/buildings/{id}/upgrade", post(economy::upgrade_building))
+        .route("/settlements/me/upgrade", post(economy::upgrade_settlement))
+        .route("/construction", get(economy::construction))
+        .route("/construction/{id}", delete(economy::cancel))
         .route("/settlements", post(territory::found_settlement))
         .route("/settlements/me", get(territory::my_settlement))
+        .route("/armies", get(military::list).post(military::recruit))
+        .route("/armies/{id}", delete(military::disband))
+        .route("/armies/{id}/reinforce", post(military::reinforce))
+        .route("/armies/{id}/move", post(military::move_army))
+        .route("/battles", get(military::battles))
+        .route("/battles/{id}", get(military::battle))
         .route("/territory", get(territory::territory))
         .route("/territory/claims", post(territory::claim_tile))
         .route("/world", get(world::world_info))
@@ -79,6 +95,6 @@ fn cors_layer(config: &AppConfig) -> CorsLayer {
 
     CorsLayer::new()
         .allow_origin(origins)
-        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+        .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::OPTIONS])
         .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE])
 }

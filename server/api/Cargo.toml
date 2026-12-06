@@ -29,6 +29,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
 tol-config.workspace = true
+tol-core.workspace = true
 tol-model.workspace = true
 tol-protocol.workspace = true
 tol-world.workspace = true

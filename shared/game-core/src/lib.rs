@@ -4,8 +4,10 @@
 //! APIs so the same code runs inside the Android client, the server, and the
 //! development tools.
 
+pub mod combat;
 pub mod economy;
 pub mod hex;
+pub mod pathfinding;
 pub mod rules;
 pub mod worldgen;
 

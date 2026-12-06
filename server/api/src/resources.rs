@@ -1,8 +1,6 @@
-use chrono::{DateTime, Utc};
-use sqlx::{FromRow, PgPool};
+use sqlx::PgPool;
 use tol_config::EconomyConfig;
 use tol_model::{PlayerId, ResourceKind};
-use tol_protocol::ResourceStockDto;
 use uuid::Uuid;
 
 use crate::error::AppError;
@@ -36,44 +34,4 @@ pub async fn ensure_resources(
         .await?;
     }
     Ok(())
-}
-
-pub async fn load_resources(
-    pool: &PgPool,
-    player_id: PlayerId,
-) -> Result<Vec<ResourceStockDto>, AppError> {
-    let rows = sqlx::query_as::<_, ResourceRow>(
-        r#"
-        SELECT resource, amount, capacity, production_per_hour, updated_at
-        FROM player_resources
-        WHERE player_id = $1
-        ORDER BY resource
-        "#,
-    )
-    .bind(player_id.as_uuid())
-    .fetch_all(pool)
-    .await?;
-
-    rows.into_iter()
-        .map(|row| {
-            let resource = ResourceKind::from_code(row.resource)
-                .ok_or_else(|| AppError::internal(anyhow::anyhow!("invalid resource code")))?;
-            Ok(ResourceStockDto {
-                resource,
-                amount: row.amount,
-                capacity: row.capacity,
-                production_per_hour: row.production_per_hour,
-                updated_at: row.updated_at,
-            })
-        })
-        .collect()
-}
-
-#[derive(Debug, FromRow)]
-struct ResourceRow {
-    resource: i16,
-    amount: i64,
-    capacity: i64,
-    production_per_hour: i64,
-    updated_at: DateTime<Utc>,
 }

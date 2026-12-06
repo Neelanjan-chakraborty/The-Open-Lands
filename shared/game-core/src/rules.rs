@@ -6,6 +6,12 @@ use tol_model::{KingdomId, PlayerId, TerrainType};
 /// Maximum number of tiles from a supplied territory that a player may claim.
 pub const DEFAULT_MAX_SUPPLY_DISTANCE: i32 = 3;
 
+/// Maximum claim distance for a settlement with the given supply bonus.
+#[must_use]
+pub fn max_supply_distance(supply_bonus: i32) -> i32 {
+    DEFAULT_MAX_SUPPLY_DISTANCE + supply_bonus.max(0)
+}
+
 /// Territory granted around a new settlement, measured in hex rings.
 pub const STARTING_TERRITORY_RADIUS: i32 = 1;
 

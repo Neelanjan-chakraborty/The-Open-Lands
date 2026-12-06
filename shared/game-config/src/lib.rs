@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tol_model::{ResourceInventory, ResourceStock};
+use tol_model::{BuildingKind, ResourceInventory, ResourceKind, ResourceStock, UnitKind};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorldConfig {
@@ -113,15 +113,323 @@ impl ProtectionConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ResourceCost {
+    pub food: i64,
+    pub wood: i64,
+    pub stone: i64,
+    pub gold: i64,
+}
+
+impl ResourceCost {
+    #[must_use]
+    pub const fn get(&self, kind: ResourceKind) -> i64 {
+        match kind {
+            ResourceKind::Food => self.food,
+            ResourceKind::Wood => self.wood,
+            ResourceKind::Stone => self.stone,
+            ResourceKind::Gold => self.gold,
+        }
+    }
+
+    #[must_use]
+    pub fn scaled(&self, numerator: i64, denominator: i64) -> Self {
+        let scale = |value: i64| value * numerator / denominator;
+        Self {
+            food: scale(self.food),
+            wood: scale(self.wood),
+            stone: scale(self.stone),
+            gold: scale(self.gold),
+        }
+    }
+}
+
+/// Stats for one level of a building. `produces` is units per hour at 100%
+/// happiness; storage and housing apply to the whole settlement.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BuildingLevelDef {
+    pub cost: ResourceCost,
+    pub build_seconds: i64,
+    pub workers: i64,
+    pub produces: Option<(ResourceKind, i64)>,
+    pub storage_bonus: i64,
+    pub housing: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BuildingDef {
+    pub kind: BuildingKind,
+    /// Index 0 is level 1; the cost of a level is the cost to reach it.
+    pub levels: Vec<BuildingLevelDef>,
+}
+
+impl BuildingDef {
+    #[must_use]
+    pub fn max_level(&self) -> i32 {
+        i32::try_from(self.levels.len()).unwrap_or(i32::MAX)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettlementLevelDef {
+    /// Cost and duration to reach this level (zero for level 1).
+    pub cost: ResourceCost,
+    pub build_seconds: i64,
+    pub population_base: i64,
+    pub storage_bonus: i64,
+    pub supply_bonus: i32,
+    /// Completed buildings required before upgrading *to* this level.
+    pub required_buildings: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnitDef {
+    pub kind: UnitKind,
+    pub attack: i64,
+    pub defense: i64,
+    /// Percent of base marching speed (100 = baseline).
+    pub speed_percent: i64,
+    pub cost: ResourceCost,
+    /// Army supply consumed per unit.
+    pub supply: i64,
+    pub upkeep_food_per_hour: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MilitaryConfig {
+    pub units: Vec<UnitDef>,
+    pub base_supply_cap: i64,
+    pub supply_per_settlement_level: i64,
+    pub max_recruit_per_order: i32,
+    pub recruit_cooldown_seconds: i64,
+    pub max_move_distance: i32,
+    pub seconds_per_tile: i64,
+    pub battle_cooldown_seconds: i64,
+    /// Free defenders per settlement level on a settlement tile.
+    pub militia_per_level: i32,
+    pub settlement_fortification_percent: i64,
+    pub fortification_per_level_percent: i64,
+    pub plunder_percent: i64,
+    /// Each side's strength varies by up to this many percent, seeded.
+    pub variance_percent: i64,
+}
+
+impl Default for MilitaryConfig {
+    fn default() -> Self {
+        let cost = |food, wood, stone, gold| ResourceCost {
+            food,
+            wood,
+            stone,
+            gold,
+        };
+        Self {
+            units: vec![
+                UnitDef {
+                    kind: UnitKind::Spearman,
+                    attack: 6,
+                    defense: 10,
+                    speed_percent: 100,
+                    cost: cost(10, 10, 0, 15),
+                    supply: 1,
+                    upkeep_food_per_hour: 1,
+                },
+                UnitDef {
+                    kind: UnitKind::Archer,
+                    attack: 10,
+                    defense: 5,
+                    speed_percent: 100,
+                    cost: cost(10, 20, 0, 25),
+                    supply: 1,
+                    upkeep_food_per_hour: 1,
+                },
+                UnitDef {
+                    kind: UnitKind::Cavalry,
+                    attack: 14,
+                    defense: 8,
+                    speed_percent: 200,
+                    cost: cost(30, 0, 10, 60),
+                    supply: 2,
+                    upkeep_food_per_hour: 2,
+                },
+            ],
+            base_supply_cap: 12,
+            supply_per_settlement_level: 8,
+            max_recruit_per_order: 100,
+            recruit_cooldown_seconds: 10,
+            max_move_distance: 12,
+            seconds_per_tile: 600,
+            battle_cooldown_seconds: 600,
+            militia_per_level: 4,
+            settlement_fortification_percent: 50,
+            fortification_per_level_percent: 10,
+            plunder_percent: 20,
+            variance_percent: 10,
+        }
+    }
+}
+
+impl MilitaryConfig {
+    #[must_use]
+    pub fn unit(&self, kind: UnitKind) -> Option<&UnitDef> {
+        self.units.iter().find(|def| def.kind == kind)
+    }
+
+    #[must_use]
+    pub fn supply_cap(&self, settlement_level: i32) -> i64 {
+        self.base_supply_cap + self.supply_per_settlement_level * i64::from(settlement_level.max(1))
+    }
+
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let invalid = |message: &str| Err(ConfigError::InvalidEconomy(message.to_string()));
+        for kind in UnitKind::ALL {
+            let Some(def) = self.unit(kind) else {
+                return invalid("every unit kind needs a definition");
+            };
+            if def.attack < 0
+                || def.defense < 0
+                || def.speed_percent <= 0
+                || def.supply <= 0
+                || def.upkeep_food_per_hour < 0
+                || ResourceKind::ALL
+                    .iter()
+                    .any(|resource| def.cost.get(*resource) < 0)
+            {
+                return invalid("unit definition has invalid values");
+            }
+        }
+        if self.max_recruit_per_order <= 0
+            || self.recruit_cooldown_seconds < 0
+            || self.max_move_distance <= 0
+            || self.max_move_distance > 64
+            || self.seconds_per_tile <= 0
+            || self.battle_cooldown_seconds < 0
+            || self.militia_per_level < 0
+            || !(0..=100).contains(&self.plunder_percent)
+            || !(0..=50).contains(&self.variance_percent)
+            || self.base_supply_cap < 0
+            || self.supply_per_settlement_level < 0
+        {
+            return invalid("military configuration has invalid values");
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EconomyConfig {
     pub starting_resources: ResourceInventory,
     pub base_storage_capacity: i64,
     pub starting_workers: u32,
+    pub buildings: Vec<BuildingDef>,
+    /// Index 0 is settlement level 1.
+    pub settlement_levels: Vec<SettlementLevelDef>,
+    pub max_queue_items: usize,
+    pub cancel_refund_percent: i64,
+    #[serde(default)]
+    pub military: MilitaryConfig,
+}
+
+fn building_levels(
+    base_cost: ResourceCost,
+    base_seconds: i64,
+    workers: i64,
+    produces: Option<(ResourceKind, i64)>,
+    storage_bonus: i64,
+    housing: i64,
+    max_level: i64,
+) -> Vec<BuildingLevelDef> {
+    (1..=max_level)
+        .map(|level| BuildingLevelDef {
+            cost: base_cost.scaled(level, 1),
+            build_seconds: base_seconds * level,
+            workers,
+            produces: produces.map(|(kind, rate)| (kind, rate * level)),
+            storage_bonus: storage_bonus * level,
+            housing: housing * level,
+        })
+        .collect()
 }
 
 impl Default for EconomyConfig {
     fn default() -> Self {
+        let cost = |food, wood, stone, gold| ResourceCost {
+            food,
+            wood,
+            stone,
+            gold,
+        };
+        let buildings = vec![
+            BuildingDef {
+                kind: BuildingKind::Farm,
+                levels: building_levels(
+                    cost(0, 60, 20, 0),
+                    120,
+                    2,
+                    Some((ResourceKind::Food, 40)),
+                    0,
+                    0,
+                    3,
+                ),
+            },
+            BuildingDef {
+                kind: BuildingKind::Lumberyard,
+                levels: building_levels(
+                    cost(20, 40, 20, 0),
+                    120,
+                    2,
+                    Some((ResourceKind::Wood, 40)),
+                    0,
+                    0,
+                    3,
+                ),
+            },
+            BuildingDef {
+                kind: BuildingKind::Quarry,
+                levels: building_levels(
+                    cost(20, 60, 0, 0),
+                    180,
+                    2,
+                    Some((ResourceKind::Stone, 25)),
+                    0,
+                    0,
+                    3,
+                ),
+            },
+            BuildingDef {
+                kind: BuildingKind::Market,
+                levels: building_levels(
+                    cost(0, 80, 60, 40),
+                    240,
+                    2,
+                    Some((ResourceKind::Gold, 20)),
+                    0,
+                    0,
+                    3,
+                ),
+            },
+            BuildingDef {
+                kind: BuildingKind::House,
+                levels: building_levels(cost(0, 50, 20, 0), 90, 0, None, 0, 4, 3),
+            },
+            BuildingDef {
+                kind: BuildingKind::Storehouse,
+                levels: building_levels(cost(0, 80, 40, 0), 150, 1, None, 500, 0, 3),
+            },
+        ];
+        let settlement_levels = (1_i64..=5)
+            .map(|level| {
+                let step = level - 1;
+                SettlementLevelDef {
+                    cost: cost(0, 200 * step, 150 * step, 100 * step),
+                    build_seconds: 300 * step,
+                    population_base: 6 + 4 * step,
+                    storage_bonus: 500 * step,
+                    supply_bonus: i32::try_from(step / 2).unwrap_or(0),
+                    required_buildings: usize::try_from(2 * step).unwrap_or(0),
+                }
+            })
+            .collect();
+
         Self {
             starting_resources: ResourceInventory {
                 food: ResourceStock::new(250, 1_000, 0),
@@ -131,11 +439,64 @@ impl Default for EconomyConfig {
             },
             base_storage_capacity: 1_000,
             starting_workers: 1,
+            buildings,
+            settlement_levels,
+            max_queue_items: 2,
+            cancel_refund_percent: 50,
+            military: MilitaryConfig::default(),
         }
     }
 }
 
 impl EconomyConfig {
+    /// Parse and validate an economy configuration from JSON.
+    pub fn from_json(text: &str) -> Result<Self, ConfigError> {
+        let config: Self = serde_json::from_str(text)
+            .map_err(|error| ConfigError::InvalidEconomy(format!("invalid JSON: {error}")))?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Load from the JSON file named by `ECONOMY_CONFIG_PATH`, or use the
+    /// built-in defaults when the variable is unset or empty.
+    pub fn from_env() -> Result<Self, ConfigError> {
+        match std::env::var("ECONOMY_CONFIG_PATH") {
+            Ok(path) if !path.trim().is_empty() => {
+                let text = std::fs::read_to_string(path.trim()).map_err(|error| {
+                    ConfigError::InvalidEconomy(format!("cannot read {path}: {error}"))
+                })?;
+                Self::from_json(&text)
+            }
+            _ => {
+                let config = Self::default();
+                config.validate()?;
+                Ok(config)
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn building(&self, kind: BuildingKind) -> Option<&BuildingDef> {
+        self.buildings.iter().find(|def| def.kind == kind)
+    }
+
+    #[must_use]
+    pub fn building_level(&self, kind: BuildingKind, level: i32) -> Option<&BuildingLevelDef> {
+        let index = usize::try_from(level.checked_sub(1)?).ok()?;
+        self.building(kind)?.levels.get(index)
+    }
+
+    #[must_use]
+    pub fn settlement_level(&self, level: i32) -> Option<&SettlementLevelDef> {
+        let index = usize::try_from(level.checked_sub(1)?).ok()?;
+        self.settlement_levels.get(index)
+    }
+
+    #[must_use]
+    pub fn max_settlement_level(&self) -> i32 {
+        i32::try_from(self.settlement_levels.len()).unwrap_or(i32::MAX)
+    }
+
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.base_storage_capacity <= 0 {
             return Err(ConfigError::InvalidEconomy(
@@ -149,6 +510,48 @@ impl EconomyConfig {
                     "starting {} stock is invalid",
                     kind.name()
                 )));
+            }
+        }
+        if self.max_queue_items == 0 {
+            return Err(ConfigError::InvalidEconomy(
+                "max_queue_items must be positive".to_string(),
+            ));
+        }
+        if !(0..=100).contains(&self.cancel_refund_percent) {
+            return Err(ConfigError::InvalidEconomy(
+                "cancel_refund_percent must be between 0 and 100".to_string(),
+            ));
+        }
+        self.military.validate()?;
+        if self.settlement_levels.is_empty() || self.settlement_levels.len() > 10 {
+            return Err(ConfigError::InvalidEconomy(
+                "settlement_levels must define between 1 and 10 levels".to_string(),
+            ));
+        }
+        for kind in BuildingKind::ALL {
+            let def = self.building(kind).ok_or_else(|| {
+                ConfigError::InvalidEconomy(format!("missing building {}", kind.name()))
+            })?;
+            if def.levels.is_empty() {
+                return Err(ConfigError::InvalidEconomy(format!(
+                    "building {} has no levels",
+                    kind.name()
+                )));
+            }
+            for level in &def.levels {
+                let costs = ResourceKind::ALL.map(|resource| level.cost.get(resource));
+                if level.build_seconds <= 0
+                    || level.workers < 0
+                    || level.storage_bonus < 0
+                    || level.housing < 0
+                    || costs.iter().any(|value| *value < 0)
+                    || level.produces.is_some_and(|(_, rate)| rate <= 0)
+                {
+                    return Err(ConfigError::InvalidEconomy(format!(
+                        "building {} has an invalid level definition",
+                        kind.name()
+                    )));
+                }
             }
         }
         Ok(())
@@ -188,6 +591,64 @@ mod tests {
     #[test]
     fn default_config_is_valid() {
         GameConfig::default().validate().unwrap();
+    }
+
+    #[test]
+    fn default_economy_defines_every_building() {
+        let economy = EconomyConfig::default();
+        for kind in BuildingKind::ALL {
+            assert!(economy.building_level(kind, 1).is_some());
+        }
+        assert!(economy.building_level(BuildingKind::Farm, 0).is_none());
+        assert!(economy.building_level(BuildingKind::Farm, 4).is_none());
+        assert_eq!(economy.max_settlement_level(), 5);
+    }
+
+    #[test]
+    fn economy_round_trips_through_json() {
+        let json = serde_json::to_string(&EconomyConfig::default()).unwrap();
+        let parsed = EconomyConfig::from_json(&json).unwrap();
+        assert_eq!(parsed.max_queue_items, 2);
+        assert_eq!(parsed.settlement_levels.len(), 5);
+        assert!(EconomyConfig::from_json("{}").is_err());
+    }
+
+    #[test]
+    fn json_overrides_are_validated() {
+        let mut value = serde_json::to_value(EconomyConfig::default()).unwrap();
+        value["cancel_refund_percent"] = 250.into();
+        assert!(EconomyConfig::from_json(&value.to_string()).is_err());
+        value["cancel_refund_percent"] = 80.into();
+        assert_eq!(
+            EconomyConfig::from_json(&value.to_string())
+                .unwrap()
+                .cancel_refund_percent,
+            80
+        );
+    }
+
+    #[test]
+    fn military_defaults_are_valid_and_old_files_still_load() {
+        let mut value = serde_json::to_value(EconomyConfig::default()).unwrap();
+        value.as_object_mut().unwrap().remove("military");
+        let parsed = EconomyConfig::from_json(&value.to_string()).unwrap();
+        assert_eq!(parsed.military.max_move_distance, 12);
+
+        value["military"] = serde_json::to_value(MilitaryConfig {
+            plunder_percent: 101,
+            ..MilitaryConfig::default()
+        })
+        .unwrap();
+        assert!(EconomyConfig::from_json(&value.to_string()).is_err());
+    }
+
+    #[test]
+    fn rejects_bad_refund_percent() {
+        let economy = EconomyConfig {
+            cancel_refund_percent: 101,
+            ..EconomyConfig::default()
+        };
+        assert!(economy.validate().is_err());
     }
 
     #[test]

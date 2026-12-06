@@ -1,0 +1,1180 @@
+//! Server-authoritative economy: lazy accrual, construction, and upgrades.
+//!
+//! Every command runs in one transaction that first *settles* the player:
+//! it locks the player's resource rows, completes due queue items in
+//! `completes_at` order (accruing up to each boundary so rate changes apply at
+//! the right instant), then accrues up to the database clock. Lock order is
+//! resources → settlement → queue → tiles, matching `claim_tile`.
+
+use chrono::{DateTime, Utc};
+use serde_json::json;
+use sqlx::{FromRow, Postgres, Transaction};
+use tol_config::ResourceCost;
+use tol_core::{
+    economy::{self, Derived, OwnedBuilding, RESOURCE_COUNT, StockState},
+    worldgen,
+};
+use tol_model::{
+    AxialCoord, Building, BuildingId, BuildingKind, PlayerId, QueueItem, QueueItemId, QueueKind,
+    ResourceKind, TerrainType,
+};
+use uuid::Uuid;
+
+use crate::{EconomyError, WorldService};
+
+#[derive(Debug, Clone)]
+pub struct StockView {
+    pub resource: ResourceKind,
+    pub amount: i64,
+    pub capacity: i64,
+    pub production_per_hour: i64,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct EconomySnapshot {
+    pub server_time: DateTime<Utc>,
+    pub settlement_level: i32,
+    pub max_settlement_level: i32,
+    pub stocks: Vec<StockView>,
+    pub population_cap: i64,
+    pub population_used: i64,
+    pub happiness: u8,
+    pub production_multiplier_percent: i64,
+    pub supply_bonus: i32,
+    pub buildings: Vec<Building>,
+    pub queue: Vec<QueueItem>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CommandOutcome {
+    pub item: QueueItem,
+    pub snapshot: EconomySnapshot,
+}
+
+#[derive(Debug, Clone)]
+pub struct CancelOutcome {
+    pub item_id: QueueItemId,
+    pub refunded: ResourceCost,
+    pub snapshot: EconomySnapshot,
+}
+
+#[derive(Debug, Clone)]
+pub struct CollectOutcome {
+    pub gained: ResourceCost,
+    pub snapshot: EconomySnapshot,
+}
+
+pub(crate) struct Settled {
+    pub(crate) transaction: Transaction<'static, Postgres>,
+    pub(crate) now: DateTime<Utc>,
+    pub(crate) settlement_id: Uuid,
+    pub(crate) settlement_tile_id: i64,
+    pub(crate) level: i32,
+    pub(crate) stocks: [StockState; RESOURCE_COUNT],
+    pub(crate) buildings: Vec<Building>,
+    pub(crate) gained: [i64; RESOURCE_COUNT],
+    /// Food per hour eaten by the player's standing armies.
+    pub(crate) upkeep: i64,
+}
+
+impl Settled {
+    pub(crate) fn owned(&self) -> Vec<OwnedBuilding> {
+        self.buildings
+            .iter()
+            .map(|building| OwnedBuilding {
+                kind: building.kind,
+                level: building.level,
+            })
+            .collect()
+    }
+
+    fn amounts(&self) -> [i64; RESOURCE_COUNT] {
+        self.stocks.map(|stock| stock.amount)
+    }
+}
+
+impl WorldService {
+    /// Settle and return the player's economy. Accrual is automatic, so this
+    /// is also the read path.
+    pub async fn economy_snapshot(
+        &self,
+        player_id: PlayerId,
+    ) -> Result<EconomySnapshot, EconomyError> {
+        self.resolve_quietly().await;
+        let mut settled = self.begin_settled(player_id).await?;
+        let snapshot = self.snapshot_in(&mut settled, player_id).await?;
+        settled.transaction.commit().await?;
+        Ok(snapshot)
+    }
+
+    /// Explicit settle that audits any accrual it applied.
+    pub async fn collect(&self, player_id: PlayerId) -> Result<CollectOutcome, EconomyError> {
+        self.resolve_quietly().await;
+        let mut settled = self.begin_settled(player_id).await?;
+        let gained = ResourceCost {
+            food: settled.gained[ResourceKind::Food.index()],
+            wood: settled.gained[ResourceKind::Wood.index()],
+            stone: settled.gained[ResourceKind::Stone.index()],
+            gold: settled.gained[ResourceKind::Gold.index()],
+        };
+        if settled.gained.iter().any(|value| *value > 0) {
+            let amounts = settled.amounts();
+            self.event(
+                &mut settled.transaction,
+                player_id,
+                "economy.collected",
+                json!({
+                    "gained": gained,
+                    "amounts": amounts,
+                }),
+            )
+            .await?;
+        }
+        let snapshot = self.snapshot_in(&mut settled, player_id).await?;
+        settled.transaction.commit().await?;
+        Ok(CollectOutcome { gained, snapshot })
+    }
+
+    pub async fn queue_build(
+        &self,
+        player_id: PlayerId,
+        coord: AxialCoord,
+        kind: BuildingKind,
+    ) -> Result<CommandOutcome, EconomyError> {
+        if !worldgen::contains(&self.config(), coord) {
+            return Err(EconomyError::InvalidLocation);
+        }
+        let mut settled = self.begin_settled(player_id).await?;
+        let pending = self
+            .pending_items(&mut settled.transaction, player_id)
+            .await?;
+        let economy = self.economy();
+        economy::check_queue(pending.len(), economy.max_queue_items)?;
+
+        let tile: Option<(i64, i16, Option<Uuid>)> = sqlx::query_as(
+            r#"
+            SELECT id, terrain, owner_player_id
+            FROM world_tiles
+            WHERE world_id = $1 AND q = $2 AND r = $3
+            FOR UPDATE
+            "#,
+        )
+        .bind(self.record().id)
+        .bind(coord.q)
+        .bind(coord.r)
+        .fetch_optional(&mut *settled.transaction)
+        .await?;
+        let (tile_id, terrain, owner) = tile.ok_or(EconomyError::InvalidLocation)?;
+        if owner != Some(player_id.as_uuid()) {
+            return Err(EconomyError::TileNotOwned);
+        }
+        let terrain = TerrainType::from_code(terrain).ok_or(EconomyError::InvalidLocation)?;
+        if !terrain.is_claimable() {
+            return Err(EconomyError::Water);
+        }
+        let occupied = tile_id == settled.settlement_tile_id
+            || settled
+                .buildings
+                .iter()
+                .any(|building| building.tile_id == tile_id)
+            || pending
+                .iter()
+                .any(|(item, _)| item.kind == QueueKind::Build && item.coord == Some(coord));
+        if occupied {
+            return Err(EconomyError::TileOccupied);
+        }
+
+        let def = economy
+            .building_level(kind, 1)
+            .ok_or(EconomyError::InvalidLocation)?;
+        let derived = self.derived_for(&settled);
+        economy::check_population(
+            derived.population_cap,
+            derived.population_used + self.reserved_workers(&settled, &pending),
+            def.workers,
+        )?;
+
+        let item_id = QueueItemId::new();
+        self.charge(&mut settled, player_id, &def.cost).await?;
+        let (started_at, completes_at) = (settled.now, settled.now + seconds(def.build_seconds));
+        let inserted = sqlx::query(
+            r#"
+            INSERT INTO construction_queue
+                (id, world_id, player_id, settlement_id, kind, building_kind, tile_id,
+                 target_level, cost, started_at, completes_at)
+            VALUES ($1, $2, $3, $4, 'build', $5, $6, 1, $7, $8, $9)
+            "#,
+        )
+        .bind(item_id.as_uuid())
+        .bind(self.record().id)
+        .bind(player_id.as_uuid())
+        .bind(settled.settlement_id)
+        .bind(kind.code())
+        .bind(tile_id)
+        .bind(json!(def.cost))
+        .bind(started_at)
+        .bind(completes_at)
+        .execute(&mut *settled.transaction)
+        .await;
+        match inserted {
+            Ok(_) => {}
+            Err(error) if is_unique_violation(&error) => return Err(EconomyError::TileOccupied),
+            Err(error) => return Err(error.into()),
+        }
+
+        self.event(
+            &mut settled.transaction,
+            player_id,
+            "building.queued",
+            json!({
+                "item_id": item_id,
+                "building": kind.name(),
+                "q": coord.q,
+                "r": coord.r,
+                "cost": def.cost,
+                "completes_at": completes_at,
+            }),
+        )
+        .await?;
+
+        let item = QueueItem {
+            id: item_id,
+            kind: QueueKind::Build,
+            building_kind: Some(kind),
+            building_id: None,
+            coord: Some(coord),
+            target_level: 1,
+            started_at,
+            completes_at,
+        };
+        self.finish(settled, player_id, item).await
+    }
+
+    pub async fn queue_upgrade_building(
+        &self,
+        player_id: PlayerId,
+        building_id: BuildingId,
+    ) -> Result<CommandOutcome, EconomyError> {
+        let mut settled = self.begin_settled(player_id).await?;
+        let pending = self
+            .pending_items(&mut settled.transaction, player_id)
+            .await?;
+        let economy = self.economy();
+
+        let building = settled
+            .buildings
+            .iter()
+            .find(|building| building.id == building_id)
+            .cloned()
+            .ok_or(EconomyError::BuildingNotFound)?;
+        let max_level = economy
+            .building(building.kind)
+            .map_or(1, tol_config::BuildingDef::max_level);
+        economy::check_level_cap(building.level, max_level)?;
+        if pending
+            .iter()
+            .any(|(item, _)| item.building_id == Some(building_id))
+        {
+            return Err(EconomyError::AlreadyQueued);
+        }
+        economy::check_queue(pending.len(), economy.max_queue_items)?;
+
+        let target = building.level + 1;
+        let current_def = economy.building_level(building.kind, building.level);
+        let def = economy
+            .building_level(building.kind, target)
+            .ok_or(EconomyError::Rejected(economy::EconomyRejection::MaxLevel))?;
+        let extra_workers = (def.workers - current_def.map_or(0, |current| current.workers)).max(0);
+        let derived = self.derived_for(&settled);
+        economy::check_population(
+            derived.population_cap,
+            derived.population_used + self.reserved_workers(&settled, &pending),
+            extra_workers,
+        )?;
+
+        let item_id = QueueItemId::new();
+        self.charge(&mut settled, player_id, &def.cost).await?;
+        let (started_at, completes_at) = (settled.now, settled.now + seconds(def.build_seconds));
+        let inserted = sqlx::query(
+            r#"
+            INSERT INTO construction_queue
+                (id, world_id, player_id, settlement_id, kind, building_kind, building_id,
+                 tile_id, target_level, cost, started_at, completes_at)
+            VALUES ($1, $2, $3, $4, 'upgrade_building', $5, $6, $7, $8, $9, $10, $11)
+            "#,
+        )
+        .bind(item_id.as_uuid())
+        .bind(self.record().id)
+        .bind(player_id.as_uuid())
+        .bind(settled.settlement_id)
+        .bind(building.kind.code())
+        .bind(building_id.as_uuid())
+        .bind(building.tile_id)
+        .bind(target)
+        .bind(json!(def.cost))
+        .bind(started_at)
+        .bind(completes_at)
+        .execute(&mut *settled.transaction)
+        .await;
+        match inserted {
+            Ok(_) => {}
+            Err(error) if is_unique_violation(&error) => return Err(EconomyError::AlreadyQueued),
+            Err(error) => return Err(error.into()),
+        }
+
+        self.event(
+            &mut settled.transaction,
+            player_id,
+            "building.upgrade_queued",
+            json!({
+                "item_id": item_id,
+                "building_id": building_id,
+                "building": building.kind.name(),
+                "target_level": target,
+                "cost": def.cost,
+                "completes_at": completes_at,
+            }),
+        )
+        .await?;
+
+        let item = QueueItem {
+            id: item_id,
+            kind: QueueKind::UpgradeBuilding,
+            building_kind: Some(building.kind),
+            building_id: Some(building_id),
+            coord: Some(AxialCoord::new(building.q, building.r)),
+            target_level: target,
+            started_at,
+            completes_at,
+        };
+        self.finish(settled, player_id, item).await
+    }
+
+    pub async fn queue_upgrade_settlement(
+        &self,
+        player_id: PlayerId,
+    ) -> Result<CommandOutcome, EconomyError> {
+        let mut settled = self.begin_settled(player_id).await?;
+        let pending = self
+            .pending_items(&mut settled.transaction, player_id)
+            .await?;
+        let economy = self.economy();
+
+        economy::check_level_cap(settled.level, economy.max_settlement_level())?;
+        if pending
+            .iter()
+            .any(|(item, _)| item.kind == QueueKind::UpgradeSettlement)
+        {
+            return Err(EconomyError::AlreadyQueued);
+        }
+        economy::check_queue(pending.len(), economy.max_queue_items)?;
+
+        let target = settled.level + 1;
+        let def = economy
+            .settlement_level(target)
+            .ok_or(EconomyError::Rejected(economy::EconomyRejection::MaxLevel))?;
+        economy::check_buildings_required(settled.buildings.len(), def.required_buildings)?;
+
+        let item_id = QueueItemId::new();
+        self.charge(&mut settled, player_id, &def.cost).await?;
+        let (started_at, completes_at) = (settled.now, settled.now + seconds(def.build_seconds));
+        let inserted = sqlx::query(
+            r#"
+            INSERT INTO construction_queue
+                (id, world_id, player_id, settlement_id, kind, target_level, cost,
+                 started_at, completes_at)
+            VALUES ($1, $2, $3, $4, 'upgrade_settlement', $5, $6, $7, $8)
+            "#,
+        )
+        .bind(item_id.as_uuid())
+        .bind(self.record().id)
+        .bind(player_id.as_uuid())
+        .bind(settled.settlement_id)
+        .bind(target)
+        .bind(json!(def.cost))
+        .bind(started_at)
+        .bind(completes_at)
+        .execute(&mut *settled.transaction)
+        .await;
+        match inserted {
+            Ok(_) => {}
+            Err(error) if is_unique_violation(&error) => return Err(EconomyError::AlreadyQueued),
+            Err(error) => return Err(error.into()),
+        }
+
+        self.event(
+            &mut settled.transaction,
+            player_id,
+            "settlement.upgrade_queued",
+            json!({
+                "item_id": item_id,
+                "target_level": target,
+                "cost": def.cost,
+                "completes_at": completes_at,
+            }),
+        )
+        .await?;
+
+        let item = QueueItem {
+            id: item_id,
+            kind: QueueKind::UpgradeSettlement,
+            building_kind: None,
+            building_id: None,
+            coord: None,
+            target_level: target,
+            started_at,
+            completes_at,
+        };
+        self.finish(settled, player_id, item).await
+    }
+
+    /// Cancel a pending item and refund a configured share of its cost.
+    pub async fn cancel_construction(
+        &self,
+        player_id: PlayerId,
+        item_id: QueueItemId,
+    ) -> Result<CancelOutcome, EconomyError> {
+        let mut settled = self.begin_settled(player_id).await?;
+        let pending = self
+            .pending_items(&mut settled.transaction, player_id)
+            .await?;
+
+        let Some((item, cost)) = pending.into_iter().find(|(item, _)| item.id == item_id) else {
+            let existing: Option<(String,)> = sqlx::query_as(
+                "SELECT status FROM construction_queue WHERE id = $1 AND player_id = $2",
+            )
+            .bind(item_id.as_uuid())
+            .bind(player_id.as_uuid())
+            .fetch_optional(&mut *settled.transaction)
+            .await?;
+            return Err(if existing.is_some() {
+                EconomyError::QueueItemNotCancellable
+            } else {
+                EconomyError::QueueItemNotFound
+            });
+        };
+
+        let refunded = economy::refund(&cost, self.economy().cancel_refund_percent);
+        for kind in ResourceKind::ALL {
+            let amount = refunded.get(kind);
+            let (new_amount,): (i64,) = sqlx::query_as(
+                r#"
+                UPDATE player_resources
+                SET amount = GREATEST(amount, LEAST(capacity, amount + $3))
+                WHERE player_id = $1 AND resource = $2
+                RETURNING amount
+                "#,
+            )
+            .bind(player_id.as_uuid())
+            .bind(kind.code())
+            .bind(amount)
+            .fetch_one(&mut *settled.transaction)
+            .await?;
+            settled.stocks[kind.index()].amount = new_amount;
+        }
+
+        let updated = sqlx::query(
+            r#"
+            UPDATE construction_queue
+            SET status = 'cancelled', finished_at = $2
+            WHERE id = $1 AND status = 'pending'
+            "#,
+        )
+        .bind(item_id.as_uuid())
+        .bind(settled.now)
+        .execute(&mut *settled.transaction)
+        .await?;
+        if updated.rows_affected() != 1 {
+            return Err(EconomyError::QueueItemNotCancellable);
+        }
+
+        self.event(
+            &mut settled.transaction,
+            player_id,
+            "construction.cancelled",
+            json!({
+                "item_id": item_id,
+                "kind": item.kind.as_str(),
+                "refunded": refunded,
+            }),
+        )
+        .await?;
+
+        let snapshot = self.snapshot_in(&mut settled, player_id).await?;
+        settled.transaction.commit().await?;
+        Ok(CancelOutcome {
+            item_id,
+            refunded,
+            snapshot,
+        })
+    }
+
+    /// Remove a completed building, refunding a share of everything spent on
+    /// it. Storage may shrink below the current amount; the overflow is kept
+    /// but nothing more accrues until stock falls under capacity.
+    pub async fn demolish_building(
+        &self,
+        player_id: PlayerId,
+        building_id: BuildingId,
+    ) -> Result<CancelOutcome, EconomyError> {
+        let mut settled = self.begin_settled(player_id).await?;
+        let pending = self
+            .pending_items(&mut settled.transaction, player_id)
+            .await?;
+        let economy = self.economy();
+
+        let building = settled
+            .buildings
+            .iter()
+            .find(|building| building.id == building_id)
+            .cloned()
+            .ok_or(EconomyError::BuildingNotFound)?;
+        if pending
+            .iter()
+            .any(|(item, _)| item.building_id == Some(building_id))
+        {
+            return Err(EconomyError::BuildingBusy);
+        }
+
+        let mut spent = ResourceCost::default();
+        for level in 1..=building.level {
+            if let Some(def) = economy.building_level(building.kind, level) {
+                spent.food += def.cost.food;
+                spent.wood += def.cost.wood;
+                spent.stone += def.cost.stone;
+                spent.gold += def.cost.gold;
+            }
+        }
+        let refunded = economy::refund(&spent, economy.cancel_refund_percent);
+
+        let deleted = sqlx::query("DELETE FROM buildings WHERE id = $1 AND player_id = $2")
+            .bind(building_id.as_uuid())
+            .bind(player_id.as_uuid())
+            .execute(&mut *settled.transaction)
+            .await?;
+        if deleted.rows_affected() != 1 {
+            return Err(EconomyError::BuildingNotFound);
+        }
+        settled
+            .buildings
+            .retain(|building| building.id != building_id);
+
+        let derived = self.derived_for(&settled);
+        let now = settled.now;
+        economy::advance(&mut settled.stocks, &derived, now);
+        for kind in ResourceKind::ALL {
+            let stock = &mut settled.stocks[kind.index()];
+            let room = (stock.capacity - stock.amount).max(0);
+            stock.amount += refunded.get(kind).min(room);
+        }
+        persist_stocks(&mut settled.transaction, player_id, &settled.stocks).await?;
+
+        self.event(
+            &mut settled.transaction,
+            player_id,
+            "building.demolished",
+            json!({
+                "building_id": building_id,
+                "building": building.kind.name(),
+                "level": building.level,
+                "q": building.q,
+                "r": building.r,
+                "refunded": refunded,
+            }),
+        )
+        .await?;
+
+        let snapshot = self.snapshot_in(&mut settled, player_id).await?;
+        settled.transaction.commit().await?;
+        Ok(CancelOutcome {
+            item_id: QueueItemId::from_uuid(building_id.as_uuid()),
+            refunded,
+            snapshot,
+        })
+    }
+
+    /// Complete due construction for every player that has some. Idempotent
+    /// and safe to run concurrently with API traffic.
+    pub async fn complete_due_for_all(&self, limit: i64) -> Result<usize, EconomyError> {
+        let players: Vec<(Uuid,)> = sqlx::query_as(
+            r#"
+            SELECT DISTINCT player_id
+            FROM construction_queue
+            WHERE world_id = $1 AND status = 'pending' AND completes_at <= now()
+            LIMIT $2
+            "#,
+        )
+        .bind(self.record().id)
+        .bind(limit)
+        .fetch_all(self.pool())
+        .await?;
+
+        let mut settled_players = 0;
+        for (player,) in players {
+            match self.economy_snapshot(PlayerId::from_uuid(player)).await {
+                Ok(_) => settled_players += 1,
+                Err(EconomyError::SettlementNotFound) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(settled_players)
+    }
+
+    /// Lock, complete due items, and accrue to the server clock.
+    pub(crate) async fn begin_settled(&self, player_id: PlayerId) -> Result<Settled, EconomyError> {
+        self.begin_settled_at(player_id, self.now()).await
+    }
+
+    /// Like [`Self::begin_settled`] but settles to `at`, so a battle can be
+    /// resolved against the economy exactly as it stood at the arrival time.
+    pub(crate) async fn begin_settled_at(
+        &self,
+        player_id: PlayerId,
+        at: DateTime<Utc>,
+    ) -> Result<Settled, EconomyError> {
+        let economy = self.economy();
+        let mut transaction = self.pool().begin().await?;
+        for kind in ResourceKind::ALL {
+            let stock = economy.starting_resources.get(kind);
+            sqlx::query(
+                r#"
+                INSERT INTO player_resources
+                    (player_id, world_id, resource, amount, capacity, production_per_hour)
+                VALUES ($1, $2, $3, $4, $5, $6)
+                ON CONFLICT (player_id, resource) DO NOTHING
+                "#,
+            )
+            .bind(player_id.as_uuid())
+            .bind(self.record().id)
+            .bind(kind.code())
+            .bind(stock.amount)
+            .bind(stock.capacity)
+            .bind(stock.production_per_hour)
+            .execute(&mut *transaction)
+            .await?;
+        }
+
+        let rows = sqlx::query_as::<_, StockRow>(
+            r#"
+            SELECT resource, amount, capacity, production_per_hour, accrual_remainder, updated_at
+            FROM player_resources
+            WHERE player_id = $1
+            ORDER BY resource
+            FOR UPDATE
+            "#,
+        )
+        .bind(player_id.as_uuid())
+        .fetch_all(&mut *transaction)
+        .await?;
+        let now = at;
+        let mut states = Vec::with_capacity(RESOURCE_COUNT);
+        for row in rows {
+            if usize::try_from(row.resource).ok() != Some(states.len()) {
+                return Err(EconomyError::Corrupt("unexpected resource rows"));
+            }
+            states.push(StockState {
+                amount: row.amount,
+                capacity: row.capacity,
+                rate: row.production_per_hour,
+                remainder: row.accrual_remainder,
+                updated_at: row.updated_at,
+            });
+        }
+        let mut stocks: [StockState; RESOURCE_COUNT] = states
+            .try_into()
+            .map_err(|_| EconomyError::Corrupt("missing resource rows"))?;
+        let before = stocks.map(|stock| stock.amount);
+
+        let settlement: Option<(Uuid, i64, i32)> = sqlx::query_as(
+            "SELECT id, tile_id, level FROM settlements WHERE player_id = $1 FOR UPDATE",
+        )
+        .bind(player_id.as_uuid())
+        .fetch_optional(&mut *transaction)
+        .await?;
+        let (settlement_id, settlement_tile_id, mut level) =
+            settlement.ok_or(EconomyError::SettlementNotFound)?;
+
+        let mut buildings = load_buildings(&mut transaction, player_id).await?;
+        let upkeep = {
+            let (spearmen, archers, cavalry): (i64, i64, i64) = sqlx::query_as(
+                "SELECT COALESCE(SUM(spearmen), 0)::BIGINT, COALESCE(SUM(archers), 0)::BIGINT, \
+                 COALESCE(SUM(cavalry), 0)::BIGINT FROM armies WHERE player_id = $1",
+            )
+            .bind(player_id.as_uuid())
+            .fetch_one(&mut *transaction)
+            .await?;
+            let clamp = |value: i64| i32::try_from(value).unwrap_or(i32::MAX);
+            economy::army_upkeep(
+                &economy.military,
+                &tol_model::Troops::new(clamp(spearmen), clamp(archers), clamp(cavalry)),
+            )
+        };
+
+        let due = sqlx::query_as::<_, QueueRow>(QUEUE_SELECT_DUE)
+            .bind(player_id.as_uuid())
+            .bind(now)
+            .fetch_all(&mut *transaction)
+            .await?;
+        for row in due {
+            let item = row.into_item()?;
+            let owned: Vec<OwnedBuilding> = buildings
+                .iter()
+                .map(|building| OwnedBuilding {
+                    kind: building.kind,
+                    level: building.level,
+                })
+                .collect();
+            let derived = economy::derive(economy, level, &owned, upkeep);
+            economy::advance(&mut stocks, &derived, item.completes_at);
+
+            match item.kind {
+                QueueKind::Build => {
+                    let kind = item
+                        .building_kind
+                        .ok_or(EconomyError::Corrupt("build item without kind"))?;
+                    let coord = item
+                        .coord
+                        .ok_or(EconomyError::Corrupt("build item without tile"))?;
+                    let building_id = BuildingId::new();
+                    let (tile_id, created_at): (i64, DateTime<Utc>) = sqlx::query_as(
+                        r#"
+                        WITH tile AS (
+                            SELECT id FROM world_tiles
+                            WHERE world_id = $2 AND q = $3 AND r = $4
+                        )
+                        INSERT INTO buildings
+                            (id, world_id, player_id, settlement_id, tile_id, kind, level)
+                        SELECT $1, $2, $5, $6, tile.id, $7, $8 FROM tile
+                        RETURNING tile_id, created_at
+                        "#,
+                    )
+                    .bind(building_id.as_uuid())
+                    .bind(self.record().id)
+                    .bind(coord.q)
+                    .bind(coord.r)
+                    .bind(player_id.as_uuid())
+                    .bind(settlement_id)
+                    .bind(kind.code())
+                    .bind(item.target_level)
+                    .fetch_one(&mut *transaction)
+                    .await?;
+                    buildings.push(Building {
+                        id: building_id,
+                        player_id,
+                        tile_id,
+                        q: coord.q,
+                        r: coord.r,
+                        kind,
+                        level: item.target_level,
+                        created_at,
+                    });
+                }
+                QueueKind::UpgradeBuilding => {
+                    let building_id = item
+                        .building_id
+                        .ok_or(EconomyError::Corrupt("upgrade item without building"))?;
+                    sqlx::query("UPDATE buildings SET level = $2 WHERE id = $1 AND level < $2")
+                        .bind(building_id.as_uuid())
+                        .bind(item.target_level)
+                        .execute(&mut *transaction)
+                        .await?;
+                    if let Some(building) = buildings
+                        .iter_mut()
+                        .find(|building| building.id == building_id)
+                    {
+                        building.level = item.target_level;
+                    }
+                }
+                QueueKind::UpgradeSettlement => {
+                    sqlx::query("UPDATE settlements SET level = $2 WHERE id = $1 AND level < $2")
+                        .bind(settlement_id)
+                        .bind(item.target_level)
+                        .execute(&mut *transaction)
+                        .await?;
+                    level = item.target_level;
+                }
+            }
+
+            sqlx::query(
+                "UPDATE construction_queue SET status = 'completed', finished_at = $2 \
+                 WHERE id = $1 AND status = 'pending'",
+            )
+            .bind(item.id.as_uuid())
+            .bind(now)
+            .execute(&mut *transaction)
+            .await?;
+
+            let event_type = match item.kind {
+                QueueKind::UpgradeSettlement => "settlement.upgraded",
+                _ => "building.completed",
+            };
+            self.event(
+                &mut transaction,
+                player_id,
+                event_type,
+                json!({
+                    "item_id": item.id,
+                    "kind": item.kind.as_str(),
+                    "building": item.building_kind.map(BuildingKind::name),
+                    "level": item.target_level,
+                    "completed_at": item.completes_at,
+                }),
+            )
+            .await?;
+        }
+
+        let owned: Vec<OwnedBuilding> = buildings
+            .iter()
+            .map(|building| OwnedBuilding {
+                kind: building.kind,
+                level: building.level,
+            })
+            .collect();
+        let derived = economy::derive(economy, level, &owned, upkeep);
+        economy::advance(&mut stocks, &derived, now);
+
+        persist_stocks(&mut transaction, player_id, &stocks).await?;
+
+        let mut gained = [0_i64; RESOURCE_COUNT];
+        for (index, value) in gained.iter_mut().enumerate() {
+            *value = (stocks[index].amount - before[index]).max(0);
+        }
+
+        Ok(Settled {
+            transaction,
+            now,
+            settlement_id,
+            settlement_tile_id,
+            level,
+            stocks,
+            buildings,
+            gained,
+            upkeep,
+        })
+    }
+
+    /// Settle at the start of a claim so gold production is current. Returns
+    /// the open transaction and the settlement's level.
+    pub(crate) async fn begin_settled_for_claim(
+        &self,
+        player_id: PlayerId,
+    ) -> Result<(Transaction<'static, Postgres>, i32), EconomyError> {
+        let settled = self.begin_settled(player_id).await?;
+        Ok((settled.transaction, settled.level))
+    }
+
+    /// Recompute stored rates and capacity after troops or buildings changed
+    /// inside an open settled transaction.
+    pub(crate) async fn refresh_rates(
+        &self,
+        settled: &mut Settled,
+        player_id: PlayerId,
+    ) -> Result<(), EconomyError> {
+        let derived = self.derived_for(settled);
+        let now = settled.now;
+        economy::advance(&mut settled.stocks, &derived, now);
+        persist_stocks(&mut settled.transaction, player_id, &settled.stocks).await
+    }
+
+    pub(crate) fn derived_for(&self, settled: &Settled) -> Derived {
+        economy::derive(
+            self.economy(),
+            settled.level,
+            &settled.owned(),
+            settled.upkeep,
+        )
+    }
+
+    fn reserved_workers(&self, _settled: &Settled, pending: &[(QueueItem, ResourceCost)]) -> i64 {
+        let economy = self.economy();
+        pending
+            .iter()
+            .map(|(item, _)| match (item.kind, item.building_kind) {
+                (QueueKind::Build, Some(kind)) => {
+                    economy.building_level(kind, 1).map_or(0, |def| def.workers)
+                }
+                (QueueKind::UpgradeBuilding, Some(kind)) => {
+                    let next = economy.building_level(kind, item.target_level);
+                    let current = economy.building_level(kind, item.target_level - 1);
+                    (next.map_or(0, |def| def.workers) - current.map_or(0, |def| def.workers))
+                        .max(0)
+                }
+                _ => 0,
+            })
+            .sum()
+    }
+
+    pub(crate) async fn charge(
+        &self,
+        settled: &mut Settled,
+        player_id: PlayerId,
+        cost: &ResourceCost,
+    ) -> Result<(), EconomyError> {
+        economy::check_cost(&settled.amounts(), cost)?;
+        for kind in ResourceKind::ALL {
+            let amount = cost.get(kind);
+            if amount == 0 {
+                continue;
+            }
+            let remaining: Option<(i64,)> = sqlx::query_as(
+                r#"
+                UPDATE player_resources
+                SET amount = amount - $3
+                WHERE player_id = $1 AND resource = $2 AND amount >= $3
+                RETURNING amount
+                "#,
+            )
+            .bind(player_id.as_uuid())
+            .bind(kind.code())
+            .bind(amount)
+            .fetch_optional(&mut *settled.transaction)
+            .await?;
+            let (remaining,) = remaining.ok_or(EconomyError::Rejected(
+                economy::EconomyRejection::InsufficientResources,
+            ))?;
+            settled.stocks[kind.index()].amount = remaining;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn event(
+        &self,
+        transaction: &mut Transaction<'static, Postgres>,
+        player_id: PlayerId,
+        event_type: &str,
+        payload: serde_json::Value,
+    ) -> Result<(), EconomyError> {
+        sqlx::query(
+            "INSERT INTO game_events (world_id, player_id, event_type, payload) \
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(self.record().id)
+        .bind(player_id.as_uuid())
+        .bind(event_type)
+        .bind(payload)
+        .execute(&mut **transaction)
+        .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn pending_items(
+        &self,
+        transaction: &mut Transaction<'static, Postgres>,
+        player_id: PlayerId,
+    ) -> Result<Vec<(QueueItem, ResourceCost)>, EconomyError> {
+        let rows = sqlx::query_as::<_, QueueRow>(QUEUE_SELECT_PENDING)
+            .bind(player_id.as_uuid())
+            .fetch_all(&mut **transaction)
+            .await?;
+        rows.into_iter()
+            .map(|row| {
+                let cost = serde_json::from_value(row.cost.clone())
+                    .map_err(|_| EconomyError::Corrupt("invalid stored cost"))?;
+                Ok((row.into_item()?, cost))
+            })
+            .collect()
+    }
+
+    pub(crate) async fn snapshot_in(
+        &self,
+        settled: &mut Settled,
+        player_id: PlayerId,
+    ) -> Result<EconomySnapshot, EconomyError> {
+        let queue = self
+            .pending_items(&mut settled.transaction, player_id)
+            .await?
+            .into_iter()
+            .map(|(item, _)| item)
+            .collect();
+        let derived = self.derived_for(settled);
+        let stocks = ResourceKind::ALL
+            .iter()
+            .map(|kind| {
+                let stock = &settled.stocks[kind.index()];
+                StockView {
+                    resource: *kind,
+                    amount: stock.amount,
+                    capacity: stock.capacity,
+                    production_per_hour: stock.rate,
+                    updated_at: stock.updated_at,
+                }
+            })
+            .collect();
+        Ok(EconomySnapshot {
+            server_time: settled.now,
+            settlement_level: settled.level,
+            max_settlement_level: self.economy().max_settlement_level(),
+            stocks,
+            population_cap: derived.population_cap,
+            population_used: derived.population_used,
+            happiness: derived.happiness,
+            production_multiplier_percent: derived.multiplier_percent,
+            supply_bonus: derived.supply_bonus,
+            buildings: settled.buildings.clone(),
+            queue,
+        })
+    }
+
+    async fn finish(
+        &self,
+        mut settled: Settled,
+        player_id: PlayerId,
+        item: QueueItem,
+    ) -> Result<CommandOutcome, EconomyError> {
+        let snapshot = self.snapshot_in(&mut settled, player_id).await?;
+        settled.transaction.commit().await?;
+        Ok(CommandOutcome { item, snapshot })
+    }
+}
+
+pub(crate) async fn persist_stocks(
+    transaction: &mut Transaction<'static, Postgres>,
+    player_id: PlayerId,
+    stocks: &[StockState; RESOURCE_COUNT],
+) -> Result<(), EconomyError> {
+    for kind in ResourceKind::ALL {
+        let stock = &stocks[kind.index()];
+        sqlx::query(
+            r#"
+            UPDATE player_resources
+            SET amount = $3, capacity = $4, production_per_hour = $5,
+                accrual_remainder = $6, updated_at = $7
+            WHERE player_id = $1 AND resource = $2
+            "#,
+        )
+        .bind(player_id.as_uuid())
+        .bind(kind.code())
+        .bind(stock.amount)
+        .bind(stock.capacity)
+        .bind(stock.rate)
+        .bind(stock.remainder)
+        .bind(stock.updated_at)
+        .execute(&mut **transaction)
+        .await?;
+    }
+    Ok(())
+}
+
+fn seconds(value: i64) -> chrono::TimeDelta {
+    chrono::TimeDelta::seconds(value)
+}
+
+fn is_unique_violation(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|database_error| database_error.code())
+        .is_some_and(|code| code == "23505")
+}
+
+async fn load_buildings(
+    transaction: &mut Transaction<'static, Postgres>,
+    player_id: PlayerId,
+) -> Result<Vec<Building>, EconomyError> {
+    let rows = sqlx::query_as::<_, BuildingRow>(
+        r#"
+        SELECT b.id, b.tile_id, t.q, t.r, b.kind, b.level, b.created_at
+        FROM buildings b
+        JOIN world_tiles t ON t.id = b.tile_id
+        WHERE b.player_id = $1
+        ORDER BY b.created_at, b.id
+        "#,
+    )
+    .bind(player_id.as_uuid())
+    .fetch_all(&mut **transaction)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(Building {
+                id: BuildingId::from_uuid(row.id),
+                player_id,
+                tile_id: row.tile_id,
+                q: row.q,
+                r: row.r,
+                kind: BuildingKind::from_code(row.kind)
+                    .ok_or(EconomyError::Corrupt("invalid building kind"))?,
+                level: row.level,
+                created_at: row.created_at,
+            })
+        })
+        .collect()
+}
+
+macro_rules! queue_select {
+    ($tail:literal) => {
+        concat!(
+            "SELECT cq.id, cq.kind, cq.building_kind, cq.building_id, t.q, t.r, ",
+            "cq.target_level, cq.cost, cq.started_at, cq.completes_at ",
+            "FROM construction_queue cq LEFT JOIN world_tiles t ON t.id = cq.tile_id ",
+            $tail
+        )
+    };
+}
+
+const QUEUE_SELECT_PENDING: &str = queue_select!(
+    "WHERE cq.player_id = $1 AND cq.status = 'pending' ORDER BY cq.completes_at, cq.id"
+);
+const QUEUE_SELECT_DUE: &str = queue_select!(
+    "WHERE cq.player_id = $1 AND cq.status = 'pending' AND cq.completes_at <= $2 \
+     ORDER BY cq.completes_at, cq.id FOR UPDATE OF cq"
+);
+
+#[derive(Debug, FromRow)]
+struct StockRow {
+    resource: i16,
+    amount: i64,
+    capacity: i64,
+    production_per_hour: i64,
+    accrual_remainder: i64,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+struct BuildingRow {
+    id: Uuid,
+    tile_id: i64,
+    q: i32,
+    r: i32,
+    kind: i16,
+    level: i32,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, FromRow)]
+struct QueueRow {
+    id: Uuid,
+    kind: String,
+    building_kind: Option<i16>,
+    building_id: Option<Uuid>,
+    q: Option<i32>,
+    r: Option<i32>,
+    target_level: i32,
+    cost: serde_json::Value,
+    started_at: DateTime<Utc>,
+    completes_at: DateTime<Utc>,
+}
+
+impl QueueRow {
+    fn into_item(self) -> Result<QueueItem, EconomyError> {
+        Ok(QueueItem {
+            id: QueueItemId::from_uuid(self.id),
+            kind: QueueKind::parse(&self.kind)
+                .ok_or(EconomyError::Corrupt("invalid queue kind"))?,
+            building_kind: self
+                .building_kind
+                .map(|code| {
+                    BuildingKind::from_code(code)
+                        .ok_or(EconomyError::Corrupt("invalid building kind"))
+                })
+                .transpose()?,
+            building_id: self.building_id.map(BuildingId::from_uuid),
+            coord: match (self.q, self.r) {
+                (Some(q), Some(r)) => Some(AxialCoord::new(q, r)),
+                _ => None,
+            },
+            target_level: self.target_level,
+            started_at: self.started_at,
+            completes_at: self.completes_at,
+        })
+    }
+}

@@ -9,5 +9,6 @@ publish.workspace = true
 [dependencies]
 chrono.workspace = true
 thiserror.workspace = true
+uuid.workspace = true
 tol-config.workspace = true
 tol-model.workspace = true

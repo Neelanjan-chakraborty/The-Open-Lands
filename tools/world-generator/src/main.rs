@@ -31,6 +31,8 @@ struct Cli {
 enum Command {
     /// Print the generated world configuration.
     Info,
+    /// Print the default economy balance as JSON (for ECONOMY_CONFIG_PATH).
+    Economy,
     /// Print one generated chunk as ASCII or JSON.
     Chunk {
         #[arg(allow_hyphen_values = true)]
@@ -67,6 +69,10 @@ fn main() -> anyhow::Result<()> {
 
     match cli.command {
         Command::Info => print_info(&config),
+        Command::Economy => println!(
+            "{}",
+            serde_json::to_string_pretty(&tol_config::EconomyConfig::default())?
+        ),
         Command::Chunk { cx, cy, format } => print_chunk(&config, cx, cy, format)?,
         Command::Tile { q, r } => print_tile(&config, AxialCoord::new(q, r))?,
     }

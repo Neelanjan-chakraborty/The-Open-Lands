@@ -6820,6 +6820,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tol-config",
+ "tol-core",
  "tol-model",
  "tol-protocol",
  "tol-world",
@@ -6847,6 +6848,7 @@ name = "tol-config"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "tol-model",
 ]
@@ -6859,6 +6861,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tol-config",
  "tol-model",
+ "uuid",
 ]
 
 [[package]]
@@ -6903,6 +6906,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "thiserror 2.0.21",
+ "tokio",
  "tol-config",
  "tol-core",
  "tol-model",

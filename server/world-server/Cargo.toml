@@ -16,3 +16,6 @@ uuid.workspace = true
 tol-config.workspace = true
 tol-core.workspace = true
 tol-model.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

@@ -55,7 +55,7 @@ pub async fn run() -> anyhow::Result<()> {
     let state = AppState::new(
         pool.clone(),
         Arc::clone(&config),
-        WorldService::new(pool, world),
+        WorldService::new(pool, world, config.economy.clone()),
     );
     let app = routes::router(state);
 

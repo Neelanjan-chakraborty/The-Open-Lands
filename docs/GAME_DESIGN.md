@@ -53,13 +53,17 @@ Offline accrual is computed from elapsed time:
 - The server clamps elapsed time to avoid overflow and abuse.
 - The client should display projected production and collection windows, but the server remains authoritative.
 
-Phase II must add:
+### Phase III implementation
 
-- Settlement levels and building definitions.
-- Production and construction queues.
-- Population, happiness, and supply.
-- Storage caps and overflow behavior.
-- Transactional collection and audit events.
+- **Accrual:** lazy and automatic. Each command settles the player: due construction completes in order, with accrual up to each completion instant, then accrual up to now. There is no manual collection step; `POST /economy/collect` only forces a settle and audits the gain.
+- **Capacity:** `1000 + settlement storage bonus + Σ storehouse bonuses (500 × level)`, applied to every resource.
+- **Buildings (level 1 base):** farm +40 food/h, lumberyard +40 wood/h, quarry +25 stone/h, market +20 gold/h (each scales ×level, 2 workers); house +4 housing per level; storehouse +500 storage per level (1 worker). Cost and build time scale with level (level 1 farm: 60 wood, 20 stone, 2 minutes).
+- **Population:** cap = settlement base (6, +4 per level) + housing. Workers in use plus workers reserved by pending items must stay within the cap.
+- **Happiness:** starts at 70; +15/+5/0/−20 by worker-to-housing ratio; +15 when food production covers 2 food per worker per hour, otherwise up to −30. Production multiplier = 50% + 0.6 × happiness (50–110%).
+- **Settlement levels (1–5):** upgrading to level *n* costs `(n−1) × (200 wood, 150 stone, 100 gold)`, takes `(n−1) × 5` minutes, and needs `2(n−1)` completed buildings. Each level adds 4 base population and 500 storage; supply range grows by 1 at levels 3 and 5.
+- **Queue:** two pending items per player, 50% refund on cancel.
+
+Balance values live in `EconomyConfig::default()` (`shared/game-config`).
 
 ## Combat and armies
 
@@ -79,6 +83,10 @@ Anti-cheat requirements:
 - Validate ownership, adjacency, cooldowns, and resource balances on the server.
 - Rate-limit commands and reject impossible actions.
 - Keep an append-only event ledger for investigation.
+
+### Phase IV implementation
+
+Balance lives in `MilitaryConfig` (`shared/game-config`) and can be overridden through `ECONOMY_CONFIG_PATH` (the `military` key is optional in older files). Combat math is in `tol-core::combat`, routing in `tol-core::pathfinding`, orchestration in `server/world-server/src/military.rs`. See `docs/API.md` for the rules table. Not yet in: sieges of settlements, alliances and shared vision, desertion when food runs out (food simply drains to zero), multi-army reinforcement merging, and real-time battles.
 
 ## Social systems
 
@@ -115,9 +123,8 @@ Implemented now:
 
 Not yet implemented:
 
-- Resource production, buildings, construction queues, and collection.
-- Population, happiness, and storage overflow.
-- Armies, combat, alliances, chat, and leaderboards.
+- Population growth over time, demolition, and building effects beyond those listed.
+- Alliances, chat, leaderboards, and real-time battles.
 - Client authentication, map interaction, and live streaming.
 
-Phase III begins with production and buildings, turning owned territory into an economy that can support armies.
+Phases III (economy, buildings) and IV (armies, movement, combat, conquest) are implemented. Phase V adds alliances, chat, leaderboards, and real-time battles.

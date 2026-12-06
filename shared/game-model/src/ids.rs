@@ -59,3 +59,7 @@ id_type!(WorldId);
 id_type!(KingdomId);
 id_type!(AllianceId);
 id_type!(SettlementId);
+id_type!(BuildingId);
+id_type!(QueueItemId);
+id_type!(ArmyId);
+id_type!(BattleId);

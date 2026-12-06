@@ -48,7 +48,7 @@ impl AppConfig {
         world
             .validate()
             .context("invalid world configuration from environment")?;
-        let economy = EconomyConfig::default();
+        let economy = EconomyConfig::from_env().context("invalid economy configuration")?;
         let protection = ProtectionConfig::default();
         economy
             .validate()

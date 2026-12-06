@@ -3,15 +3,11 @@ use chrono::{TimeDelta, Utc};
 use tol_model::AxialCoord;
 use tol_protocol::{
     ClaimTileRequest, ClaimTileResponse, FoundSettlementRequest, FoundSettlementResponse,
-    ResourceInventoryResponse, SettlementDto, TerritoryResponse, TileDto,
-    territory::MAX_SETTLEMENT_NAME_LEN,
+    SettlementDto, TerritoryResponse, TileDto, territory::MAX_SETTLEMENT_NAME_LEN,
 };
 
 use crate::{
-    auth::AuthUser,
-    error::AppError,
-    resources::{ensure_resources, load_resources},
-    routes::auth::load_profile,
+    auth::AuthUser, error::AppError, resources::ensure_resources, routes::auth::load_profile,
     state::AppState,
 };
 
@@ -99,21 +95,6 @@ pub async fn territory(
         tiles: tiles.into_iter().map(TileDto::from_tile).collect(),
         total,
     }))
-}
-
-pub async fn resources(
-    State(state): State<AppState>,
-    user: AuthUser,
-) -> Result<Json<ResourceInventoryResponse>, AppError> {
-    ensure_resources(
-        &state.pool,
-        user.player_id,
-        state.world.record().id,
-        &state.config.economy,
-    )
-    .await?;
-    let resources = load_resources(&state.pool, user.player_id).await?;
-    Ok(Json(ResourceInventoryResponse { resources }))
 }
 
 fn default_settlement_name(civilization: &str) -> String {

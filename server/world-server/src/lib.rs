@@ -4,11 +4,17 @@
 //! world terrain. Terrain is deterministic from the world seed, so chunk
 //! materialization is idempotent and safe to retry.
 
+mod clock;
+mod economy;
 mod error;
+mod military;
 mod record;
 mod service;
 
-pub use error::{TerritoryError, WorldError};
+pub use clock::{Clock, ManualClock, SystemClock};
+pub use economy::{CancelOutcome, CollectOutcome, CommandOutcome, EconomySnapshot, StockView};
+pub use error::{EconomyError, MilitaryError, TerritoryError, WorldError};
+pub use military::RecruitOutcome;
 pub use record::WorldRecord;
 pub use service::{ClaimOutcome, FoundSettlementOutcome, WorldService};
 

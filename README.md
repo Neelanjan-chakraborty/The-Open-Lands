@@ -4,7 +4,7 @@ A self-hosted, persistent, shared-world strategy game for Android, written in Ru
 
 Players found settlements, claim hexagonal territory, gather resources, build armies, and compete or cooperate on one authoritative world. The world is generated from a seed, stored in PostgreSQL, and served by a Rust backend. The Android client is built with Bevy and GameActivity.
 
-This repository is at the **Phase II territory** stage: the Phase I foundation is in place, and players can now found a protected settlement, receive a starting resource inventory, claim adjacent hexes, and inspect their territory and resources. Production, buildings, and armies are the next phase.
+This repository is at the **Phase IV military** stage: players can found a protected settlement, claim hexes, build and upgrade an economy that accrues offline, recruit armies, march them across the map, and fight deterministic server-resolved battles that can conquer territory. Alliances, chat, and real-time battles are next.
 
 ## Stack
 
@@ -147,6 +147,9 @@ See `docs/ANDROID_BUILD.md` for details and troubleshooting.
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+
+# Live PostgreSQL economy tests (skipped when DATABASE_URL is unset)
+DATABASE_URL=postgres://tol:tol_dev_password@localhost:5432/tol cargo test -p tol-world
 ```
 
 ## Documentation
@@ -184,6 +187,10 @@ Implemented:
 - Settlement founding with server-selected or explicit locations.
 - Protected starting territory, adjacent claiming, gold costs, and ownership ledger transitions.
 - Territory and resource read endpoints.
+- Lazy offline resource accrual, buildings, construction queue, settlement levels, population, and happiness.
+- Economy endpoints: snapshot, collect, build, upgrade, cancel, demolish.
+- Armies: recruitment, supply and food upkeep, A* movement orders, deterministic combat with replayable battle reports, plunder, and tile conquest.
+- Injectable server clock and `ECONOMY_CONFIG_PATH` balance overrides.
 - World info, chunk batch, and single tile endpoints.
 - Background scheduler with protection expiry, settlement counts, and event retention.
 - Multi-stage Docker image and Compose deployment.
@@ -191,9 +198,6 @@ Implemented:
 
 Next:
 
-- Resource accrual, production rates, buildings, and construction queues.
-- Population, happiness, and storage overflow rules.
-- Armies, movement, combat resolution, and reinforcements.
 - Real-time battle transport with Lightyear.
 - Client authentication, world streaming, and map interaction.
 - Observability, backups, and operational runbooks.

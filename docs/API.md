@@ -231,11 +231,11 @@ Errors: `400 TILE_OUT_OF_BOUNDS`, `401 UNAUTHORIZED`.
 
 A player may found one settlement. Founding grants every claimable tile within one hex of the settlement, protects the grant for the configured beginner window (72 hours by default), and records every tile in the ownership ledger. Gold is not spent when founding.
 
-Claiming costs gold based on distance from the settlement: adjacent expansion (distance 2) costs 75, the next ring (distance 3) costs 100. Tiles must be in bounds, land, unowned, unprotected, adjacent to the player's territory, and within the maximum supply distance of 3.
+Claiming costs gold based on distance from the settlement: adjacent expansion (distance 2) costs 75, the next ring (distance 3) costs 100. Tiles must be in bounds, land, unowned, unprotected, adjacent to the player's territory, and within the maximum supply distance (3, plus the settlement level's supply bonus).
 
 ### `GET /api/v1/player/resources`
 
-Creates any missing resource rows from the configured starting inventory, then returns the authenticated player's stock.
+Settles the economy (see below) and returns the authenticated player's stock. `production_per_hour` reflects completed buildings and the happiness multiplier.
 
 ```json
 {
@@ -353,6 +353,78 @@ Response `200`:
 ```
 
 Errors: `409 TERRITORY_ALREADY_OWNED`, `409 TERRITORY_PROTECTED`, `409 INSUFFICIENT_GOLD`, `422 WATER_TILE`, `422 NO_SUPPLY_CONNECTION`, `422 TOO_FAR_FROM_SUPPLY`, `422 INVALID_LOCATION`.
+
+The claim settles the player's economy first, so freshly produced gold is spendable.
+
+## Economy and construction
+
+Accrual is **automatic and lazy**: every economy request first *settles* the player inside one transaction. Production is applied from the stored cursor up to the database clock, never a client clock, clamped to storage capacity. Construction items that are due complete in `completes_at` order, and production is accrued up to each completion instant before the new rates apply, so results do not depend on when the player polls. A sub-unit remainder is persisted, so frequent polling never loses production. `POST /economy/collect` is an explicit settle that also records an `economy.collected` event when something was gained; reads settle silently.
+
+Rules:
+
+- Buildings: `farm`, `lumberyard`, `quarry`, `market`, `house`, `storehouse`; levels 1–3. One building per owned land tile; the settlement tile is reserved.
+- At most 2 pending construction items per player. Cost is deducted atomically at queue time.
+- Workers: each building consumes workers from the population cap (settlement base + houses). Pending items reserve their workers.
+- Happiness (0–100) scales production from 50% to 110%. It falls with overcrowding and food shortfall.
+- Settlement levels 1–5. Upgrading needs gold/wood/stone, a count of completed buildings, and no pending settlement upgrade. Higher levels raise storage, population, and supply range.
+- Cancelling a pending item refunds 50% of its cost (rounded down, clamped to capacity). Completed items cannot be cancelled.
+
+Shared response `economy` object:
+
+```json
+{
+  "server_time": "2026-12-05T12:00:00Z",
+  "settlement_level": 1,
+  "max_settlement_level": 5,
+  "resources": [ { "resource": "food", "amount": 250, "capacity": 1000, "production_per_hour": 44, "updated_at": "..." } ],
+  "population": { "capacity": 6, "used": 2, "free": 4 },
+  "happiness": 100,
+  "production_multiplier_percent": 110,
+  "supply_bonus": 0,
+  "buildings": [ { "id": "0198...", "kind": "farm", "level": 1, "q": 1, "r": 2, "created_at": "..." } ],
+  "queue": [ { "id": "0198...", "kind": "build", "building_kind": "farm", "building_id": null, "q": 1, "r": 2, "target_level": 1, "started_at": "...", "completes_at": "..." } ]
+}
+```
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/v1/economy` | Settle and return the `economy` object |
+| `POST /api/v1/economy/collect` | Settle; returns `{ "gained": {food,wood,stone,gold}, "economy": ... }` |
+| `GET /api/v1/buildings` | Completed buildings |
+| `DELETE /api/v1/buildings/{id}` | Demolish a completed building (50% refund of everything spent on it). `409 BUILDING_BUSY` while it has construction in progress |
+| `POST /api/v1/buildings` | Queue a build: `{ "kind": "farm", "q": 1, "r": 2 }` → `201 { "item", "economy" }` |
+| `POST /api/v1/buildings/{id}/upgrade` | Queue a building upgrade → `201 { "item", "economy" }` |
+| `POST /api/v1/settlements/me/upgrade` | Queue a settlement upgrade → `201 { "item", "economy" }` |
+| `GET /api/v1/construction` | Pending queue |
+| `DELETE /api/v1/construction/{id}` | Cancel → `{ "item_id", "refunded", "economy" }` |
+
+Errors: `404 SETTLEMENT_NOT_FOUND`, `404 BUILDING_NOT_FOUND`, `404 QUEUE_ITEM_NOT_FOUND`, `403 TILE_NOT_OWNED`, `409 TILE_OCCUPIED`, `409 ALREADY_QUEUED`, `409 INSUFFICIENT_RESOURCES`, `409 INSUFFICIENT_POPULATION`, `409 QUEUE_FULL`, `409 MAX_LEVEL`, `409 UPGRADE_REQUIREMENT_UNMET`, `409 QUEUE_ITEM_NOT_CANCELLABLE`, `422 WATER_TILE`, `422 INVALID_LOCATION`, `422 VALIDATION_FAILED` (unknown building kind, bad id).
+
+## Armies and combat
+
+Clients send only intents. The server decides arrival times, battle outcomes, losses, plunder, and ownership. Arrivals resolve **lazily and in order**: any army, battle, or economy request (and every scheduler tick) first resolves all armies whose `arrives_at` has passed, oldest first, under a world-wide advisory lock. A battle is a pure function of inputs stored with its report, so any report can be replayed with `tol_core::combat::resolve`.
+
+Rules:
+
+- Units: `spearman` (6 atk / 10 def), `archer` (10 / 5), `cavalry` (14 / 8, twice the speed, 2 supply). Each costs resources and eats food every hour; the food rate shown in the economy is net of army upkeep and may be negative.
+- Supply cap: `12 + 8 × settlement level`, counted across all of a player's armies.
+- Recruits appear at the settlement. Reinforcement only works for an idle army standing on the settlement tile. Both set a short `ready_at` cooldown.
+- Movement: one order per idle, ready army, to a land tile within 12 hexes. Cost uses A\* over deterministic terrain (mountains and swamps are slow, water is impassable); speed is the slowest unit in the army; `arrives_at = now + route time`.
+- Arrival: an unowned or own tile just stations the army. A tile under beginner protection repels it back to idle. Otherwise a battle is fought against the defender's idle armies on that tile, plus free militia and fortification if it is a settlement.
+- Outcome: defender strength gets terrain and fortification bonuses; both sides get seeded ±10% variance (seed = world seed, army, tile, arrival time). The loser is wiped out; the winner loses a share that grows with how close the fight was. A winning attacker plunders 20% of the defender's stockpile (bounded by their free storage; resources are conserved), and captures non-settlement tiles. Capturing destroys the buildings and pending construction on that tile and, in one transaction, releases the old ledger row, appends a `conquest` row, and updates `world_tiles`. Settlement tiles can be raided but not captured.
+- Winning armies get a battle cooldown before their next order.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/v1/armies` | The player's armies |
+| `POST /api/v1/armies` | Recruit: `{ "name": "Vanguard", "troops": { "spearmen": 4, "archers": 0, "cavalry": 0 } }` → `201 { "army", "economy" }` |
+| `POST /api/v1/armies/{id}/reinforce` | `{ "troops": {...} }` → `{ "army", "economy" }` |
+| `POST /api/v1/armies/{id}/move` | `{ "q": 3, "r": 4 }` → `{ "army" }` with `status: "moving"` and `arrives_at` |
+| `DELETE /api/v1/armies/{id}` | Disband an idle army → `{ "army_id", "economy" }` |
+| `GET /api/v1/battles?limit=20` | Reports where the player attacked or defended |
+| `GET /api/v1/battles/{id}` | One report (all replay inputs, `role`, losses, `plunder`, `tile_captured`) |
+
+Errors: `404 ARMY_NOT_FOUND`, `404 BATTLE_NOT_FOUND`, `409 ARMY_NOT_IDLE`, `409 ARMY_NOT_READY`, `409 ARMY_NOT_AT_SETTLEMENT`, `409 SUPPLY_EXCEEDED`, `409 TERRITORY_PROTECTED`, `409 INSUFFICIENT_RESOURCES`, `422 INVALID_TROOPS`, `422 INVALID_DESTINATION`, `422 IMPASSABLE`, `422 UNREACHABLE`, `422 SAME_TILE`, `422 VALIDATION_FAILED`.
 
 ## Terrain codes
 

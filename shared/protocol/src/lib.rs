@@ -4,13 +4,24 @@
 //! these DTOs so internal schema changes do not leak to clients.
 
 pub mod auth;
+pub mod economy;
 pub mod error;
+pub mod military;
 pub mod player;
 pub mod territory;
 pub mod world;
 
 pub use auth::{AuthResponse, LoginRequest, RegisterRequest};
+pub use economy::{
+    BuildRequest, BuildingDto, BuildingsResponse, CancelConstructionResponse, CollectResponse,
+    ConstructionQueueResponse, ConstructionResponse, DemolishResponse, EconomySnapshotResponse,
+    PopulationDto, QueueItemDto, ResourceAmountsDto,
+};
 pub use error::{ApiError, ApiErrorBody, FieldError};
+pub use military::{
+    ArmiesResponse, ArmyDto, ArmyResponse, BattleDto, BattleRole, BattlesResponse, CoordDto,
+    DisbandResponse, MoveArmyRequest, MoveArmyResponse, RecruitRequest, ReinforceRequest,
+};
 pub use player::PlayerProfile;
 pub use territory::{
     ClaimTileRequest, ClaimTileResponse, FoundSettlementRequest, FoundSettlementResponse,
