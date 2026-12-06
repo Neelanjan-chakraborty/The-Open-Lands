@@ -65,6 +65,7 @@ fn api_routes() -> Router<AppState> {
         .route("/buildings/{id}", delete(economy::demolish))
         .route("/buildings/{id}/upgrade", post(economy::upgrade_building))
         .route("/settlements/me/upgrade", post(economy::upgrade_settlement))
+        .route("/settlements/me/relocate", post(economy::relocate))
         .route("/construction", get(economy::construction))
         .route("/construction/{id}", delete(economy::cancel))
         .route("/settlements", post(territory::found_settlement))

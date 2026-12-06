@@ -146,6 +146,7 @@ pub fn derive(
     settlement_level: i32,
     buildings: &[OwnedBuilding],
     food_upkeep: i64,
+    bonus_percent: i64,
 ) -> Derived {
     let level = config.settlement_level(settlement_level);
     let mut gross = [0_i64; RESOURCE_COUNT];
@@ -171,7 +172,8 @@ pub fn derive(
         gross[ResourceKind::Food.index()],
     );
     let multiplier_percent = production_multiplier_percent(happiness);
-    let mut rates = gross.map(|rate| rate * multiplier_percent / 100);
+    let mut rates =
+        gross.map(|rate| rate * multiplier_percent / 100 * (100 + bonus_percent.max(0)) / 100);
     rates[ResourceKind::Food.index()] -= food_upkeep.max(0);
 
     Derived {
@@ -401,7 +403,7 @@ mod tests {
     #[test]
     fn advance_is_invariant_to_poll_frequency() {
         let config = EconomyConfig::default();
-        let derived = derive(&config, 1, &[building(BuildingKind::Farm, 1)], 0);
+        let derived = derive(&config, 1, &[building(BuildingKind::Farm, 1)], 0, 0);
         let start = Utc::now();
         let fresh = StockState {
             amount: 0,
@@ -456,7 +458,7 @@ mod tests {
     #[test]
     fn empty_settlement_has_base_capacity_and_no_production() {
         let config = EconomyConfig::default();
-        let derived = derive(&config, 1, &[], 0);
+        let derived = derive(&config, 1, &[], 0, 0);
         assert_eq!(derived.rates, [0; 4]);
         assert_eq!(derived.capacity, [1_000; 4]);
         assert_eq!(derived.population_cap, 6);
@@ -474,6 +476,7 @@ mod tests {
                 building(BuildingKind::House, 1),
                 building(BuildingKind::Storehouse, 1),
             ],
+            0,
             0,
         );
         assert_eq!(derived.population_cap, 6 + 4);
@@ -504,10 +507,10 @@ mod tests {
         assert_eq!(upkeep, 4 + 2 + 2);
         assert_eq!(army_supply(&config.military, &troops), 4 + 2 + 2);
 
-        let derived = derive(&config, 1, &[building(BuildingKind::Farm, 1)], upkeep);
-        let without = derive(&config, 1, &[building(BuildingKind::Farm, 1)], 0);
+        let derived = derive(&config, 1, &[building(BuildingKind::Farm, 1)], upkeep, 0);
+        let without = derive(&config, 1, &[building(BuildingKind::Farm, 1)], 0, 0);
         assert_eq!(derived.rates[0], without.rates[0] - upkeep);
-        let starving = derive(&config, 1, &[], upkeep);
+        let starving = derive(&config, 1, &[], upkeep, 0);
         assert_eq!(starving.rates[0], -upkeep);
     }
 
@@ -525,6 +528,17 @@ mod tests {
         let all = desertion_losses(&tol_model::Troops::new(3, 0, 0), 100);
         assert_eq!(all.spearmen, 3);
         assert!(desertion_losses(&tol_model::Troops::new(5, 5, 5), 0).is_empty());
+    }
+
+    #[test]
+    fn refuge_bonus_scales_production_only() {
+        let config = EconomyConfig::default();
+        let farm = [building(BuildingKind::Farm, 1)];
+        let plain = derive(&config, 1, &farm, 0, 0);
+        let boosted = derive(&config, 1, &farm, 0, 50);
+        assert!(boosted.rates[0] > plain.rates[0]);
+        assert_eq!(boosted.capacity, plain.capacity);
+        assert_eq!(derive(&config, 1, &farm, 0, -20).rates, plain.rates);
     }
 
     #[test]

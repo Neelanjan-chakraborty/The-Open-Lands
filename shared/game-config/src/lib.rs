@@ -331,6 +331,64 @@ impl MilitaryConfig {
     }
 }
 
+/// Comeback help for a player whose capital fell. Everything here is applied
+/// for `duration_hours` after the fall.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RefugeConfig {
+    pub duration_hours: i64,
+    /// Beginner-style protection on every tile the player still owns.
+    pub protection_hours: i64,
+    pub production_bonus_percent: i64,
+    /// Cheaper construction, faster construction, and cheaper land claims.
+    pub discount_percent: i64,
+    /// The cart: supplies handed over when the capital falls.
+    pub care_package: ResourceCost,
+    /// Spearmen who join the camp (limited by army supply).
+    pub volunteers: i32,
+    /// How many settlement levels the camp loses (never below level 1).
+    pub level_drop: i32,
+}
+
+impl Default for RefugeConfig {
+    fn default() -> Self {
+        Self {
+            duration_hours: 7 * 24,
+            protection_hours: 48,
+            production_bonus_percent: 50,
+            discount_percent: 50,
+            care_package: ResourceCost {
+                food: 150,
+                wood: 150,
+                stone: 100,
+                gold: 100,
+            },
+            volunteers: 6,
+            level_drop: 1,
+        }
+    }
+}
+
+impl RefugeConfig {
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let costs = ResourceKind::ALL.map(|kind| self.care_package.get(kind));
+        if self.duration_hours <= 0
+            || self.protection_hours < 0
+            || self.production_bonus_percent < 0
+            || self.production_bonus_percent > 500
+            || !(0..=90).contains(&self.discount_percent)
+            || self.volunteers < 0
+            || self.level_drop < 0
+            || costs.iter().any(|value| *value < 0)
+        {
+            return Err(ConfigError::InvalidEconomy(
+                "refuge configuration has invalid values".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EconomyConfig {
     pub starting_resources: ResourceInventory,
@@ -343,6 +401,8 @@ pub struct EconomyConfig {
     pub cancel_refund_percent: i64,
     #[serde(default)]
     pub military: MilitaryConfig,
+    #[serde(default)]
+    pub refuge: RefugeConfig,
 }
 
 fn building_levels(
@@ -460,6 +520,7 @@ impl Default for EconomyConfig {
             max_queue_items: 2,
             cancel_refund_percent: 50,
             military: MilitaryConfig::default(),
+            refuge: RefugeConfig::default(),
         }
     }
 }
@@ -539,6 +600,7 @@ impl EconomyConfig {
             ));
         }
         self.military.validate()?;
+        self.refuge.validate()?;
         if self.settlement_levels.is_empty() || self.settlement_levels.len() > 10 {
             return Err(ConfigError::InvalidEconomy(
                 "settlement_levels must define between 1 and 10 levels".to_string(),

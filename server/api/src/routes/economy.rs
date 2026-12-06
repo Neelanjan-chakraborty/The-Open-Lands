@@ -8,8 +8,8 @@ use tol_model::{AxialCoord, BuildingId, QueueItemId};
 use tol_protocol::{
     BuildRequest, BuildingDto, BuildingsResponse, CancelConstructionResponse, CollectResponse,
     ConstructionQueueResponse, ConstructionResponse, DemolishResponse, EconomySnapshotResponse,
-    FieldError, PopulationDto, QueueItemDto, ResourceAmountsDto, ResourceInventoryResponse,
-    ResourceStockDto,
+    FieldError, PopulationDto, QueueItemDto, RelocateRequest, ResourceAmountsDto,
+    ResourceInventoryResponse, ResourceStockDto,
 };
 use tol_world::{CommandOutcome, EconomySnapshot};
 use uuid::Uuid;
@@ -171,6 +171,8 @@ impl IntoDto for EconomySnapshot {
             supply_bonus: self.supply_bonus,
             buildings: self.buildings.into_iter().map(BuildingDto::from).collect(),
             queue: self.queue.into_iter().map(QueueItemDto::from).collect(),
+            refuge_until: self.refuge_until,
+            refuge_relocations: self.refuge_relocations,
         }
     }
 }
@@ -193,4 +195,16 @@ pub async fn demolish(
 
 pub fn snapshot_dto(snapshot: EconomySnapshot) -> EconomySnapshotResponse {
     snapshot.into_dto()
+}
+
+pub async fn relocate(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<RelocateRequest>,
+) -> Result<Json<EconomySnapshotResponse>, AppError> {
+    let snapshot = state
+        .world
+        .relocate_settlement(user.player_id, AxialCoord::new(request.q, request.r))
+        .await?;
+    Ok(Json(snapshot.into_dto()))
 }

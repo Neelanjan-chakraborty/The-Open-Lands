@@ -68,6 +68,8 @@ pub enum EconomyError {
     TileOccupied,
     #[error("building not found")]
     BuildingNotFound,
+    #[error("relocation is only available once, during refuge")]
+    RelocationUnavailable,
     #[error("that building has construction in progress")]
     BuildingBusy,
     #[error("that upgrade is already queued")]

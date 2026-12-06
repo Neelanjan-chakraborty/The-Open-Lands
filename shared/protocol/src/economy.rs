@@ -83,6 +83,16 @@ pub struct EconomySnapshotResponse {
     pub supply_bonus: i32,
     pub buildings: Vec<BuildingDto>,
     pub queue: Vec<QueueItemDto>,
+    /// While set, the player enjoys refugee bonuses after losing a capital.
+    pub refuge_until: Option<DateTime<Utc>>,
+    /// Cart relocations still available (0 or 1).
+    pub refuge_relocations: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RelocateRequest {
+    pub q: i32,
+    pub r: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

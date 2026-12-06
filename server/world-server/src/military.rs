@@ -13,7 +13,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::json;
 use sqlx::{FromRow, Postgres, Transaction};
 use tol_config::ResourceCost;
-use tol_core::{combat, economy, pathfinding, worldgen};
+use tol_core::{combat, economy, pathfinding, rules, worldgen};
 use tol_model::{
     Army, ArmyId, ArmyStatus, AxialCoord, BattleId, BattleReport, PlayerId, ResourceKind,
     TerrainType, Troops, UnitKind,
@@ -669,10 +669,6 @@ impl WorldService {
             siege_breaches = if recent { row.siege_breaches } else { 0 } + 1;
             if siege_breaches >= config.siege_breaches_to_fall {
                 settlement_fell = true;
-                sqlx::query("DELETE FROM settlements WHERE id = $1")
-                    .bind(row.id)
-                    .execute(&mut *tx)
-                    .await?;
             } else {
                 sqlx::query(
                     "UPDATE settlements SET siege_breaches = $2, last_breach_at = $3 \
@@ -727,6 +723,13 @@ impl WorldService {
             .bind(attacker)
             .execute(&mut *tx)
             .await?;
+        }
+
+        let mut camp = None;
+        if settlement_fell && let Some(row) = &settlement {
+            camp = self
+                .pitch_refugee_camp(&mut tx, row, defender, dest, arrives_at)
+                .await?;
         }
 
         let battle_id = BattleId::new();
@@ -797,7 +800,12 @@ impl WorldService {
                     &mut tx,
                     player,
                     "settlement.fell",
-                    json!({ "q": dest_q, "r": dest_r, "battle_id": battle_id }),
+                    json!({
+                        "q": dest_q,
+                        "r": dest_r,
+                        "battle_id": battle_id,
+                        "camp": camp.map(|coord| json!({ "q": coord.q, "r": coord.r })),
+                    }),
                 )
                 .await?;
             }
@@ -814,6 +822,164 @@ impl WorldService {
 
         tx.commit().await?;
         Ok(true)
+    }
+
+    /// A fallen capital is not the end: the survivors load the cart, pitch a
+    /// tent on land they still hold (or become homeless if they hold none),
+    /// and receive protection, supplies, volunteers, and bonuses.
+    async fn pitch_refugee_camp(
+        &self,
+        tx: &mut Transaction<'static, Postgres>,
+        fallen: &SiegeRow,
+        defender: Uuid,
+        danger: AxialCoord,
+        at: DateTime<Utc>,
+    ) -> Result<Option<AxialCoord>, MilitaryError> {
+        let config = self.economy();
+        let refuge = &config.refuge;
+        let defender_id = PlayerId::from_uuid(defender);
+
+        let owned: Vec<(i64, i32, i32, bool)> = sqlx::query_as(
+            "SELECT t.id, t.q, t.r, EXISTS (SELECT 1 FROM buildings b WHERE b.tile_id = t.id) \
+             FROM world_tiles t WHERE t.world_id = $1 AND t.owner_player_id = $2 \
+             ORDER BY t.q, t.r",
+        )
+        .bind(self.record().id)
+        .bind(defender)
+        .fetch_all(&mut **tx)
+        .await?;
+        let candidates: Vec<(AxialCoord, bool)> = owned
+            .iter()
+            .map(|(_, q, r, built)| (AxialCoord::new(*q, *r), *built))
+            .collect();
+        let camp = rules::choose_camp_tile(&candidates, danger);
+
+        let already: Option<(Option<DateTime<Utc>>,)> =
+            sqlx::query_as("SELECT refuge_until FROM players WHERE id = $1")
+                .bind(defender)
+                .fetch_optional(&mut **tx)
+                .await?;
+        let first_fall = already
+            .and_then(|(until,)| until)
+            .is_none_or(|until| until <= at);
+
+        let mut new_level = 0;
+        match camp {
+            Some(camp) => {
+                let tile_id = owned
+                    .iter()
+                    .find(|(_, q, r, _)| (*q, *r) == (camp.q, camp.r))
+                    .map(|(id, ..)| *id)
+                    .ok_or(MilitaryError::Corrupt("camp tile vanished"))?;
+                sqlx::query(
+                    "UPDATE construction_queue SET status = 'cancelled', finished_at = $2 \
+                     WHERE tile_id = $1 AND status = 'pending'",
+                )
+                .bind(tile_id)
+                .bind(at)
+                .execute(&mut **tx)
+                .await?;
+                sqlx::query("DELETE FROM buildings WHERE tile_id = $1")
+                    .bind(tile_id)
+                    .execute(&mut **tx)
+                    .await?;
+                let (level,): (i32,) = sqlx::query_as(
+                    "UPDATE settlements SET tile_id = $2, level = GREATEST(1, level - $3), \
+                     siege_breaches = 0, last_breach_at = NULL WHERE id = $1 RETURNING level",
+                )
+                .bind(fallen.id)
+                .bind(tile_id)
+                .bind(refuge.level_drop)
+                .fetch_one(&mut **tx)
+                .await?;
+                new_level = level;
+            }
+            None => {
+                sqlx::query("DELETE FROM settlements WHERE id = $1")
+                    .bind(fallen.id)
+                    .execute(&mut **tx)
+                    .await?;
+            }
+        }
+
+        let mut volunteers = 0;
+        if first_fall {
+            let until = at + TimeDelta::hours(refuge.duration_hours);
+            sqlx::query(
+                "UPDATE players SET refuge_until = $2, refuge_relocations = 1 WHERE id = $1",
+            )
+            .bind(defender)
+            .bind(until)
+            .execute(&mut **tx)
+            .await?;
+            sqlx::query(
+                "UPDATE world_tiles SET protected_until = GREATEST(COALESCE(protected_until, $3), $3) \
+                 WHERE world_id = $1 AND owner_player_id = $2",
+            )
+            .bind(self.record().id)
+            .bind(defender)
+            .bind(at + TimeDelta::hours(refuge.protection_hours))
+            .execute(&mut **tx)
+            .await?;
+            for kind in ResourceKind::ALL {
+                sqlx::query(
+                    "UPDATE player_resources \
+                     SET amount = GREATEST(amount, LEAST(capacity, amount + $3)) \
+                     WHERE player_id = $1 AND resource = $2",
+                )
+                .bind(defender)
+                .bind(kind.code())
+                .bind(refuge.care_package.get(kind))
+                .execute(&mut **tx)
+                .await?;
+            }
+
+            if let Some(camp) = camp {
+                let military = &config.military;
+                let standing = self.standing_troops(tx, defender_id).await?;
+                let room =
+                    military.supply_cap(new_level) - economy::army_supply(military, &standing);
+                let guard = Troops::new(
+                    refuge
+                        .volunteers
+                        .min(i32::try_from(room.max(0)).unwrap_or(0)),
+                    0,
+                    0,
+                );
+                if !guard.is_empty() {
+                    volunteers = guard.spearmen;
+                    sqlx::query(
+                        "INSERT INTO armies (id, world_id, player_id, name, spearmen, archers, \
+                         cavalry, q, r, ready_at) VALUES ($1, $2, $3, 'Refugee Guard', $4, 0, 0, \
+                         $5, $6, $7)",
+                    )
+                    .bind(ArmyId::new().as_uuid())
+                    .bind(self.record().id)
+                    .bind(defender)
+                    .bind(guard.spearmen)
+                    .bind(camp.q)
+                    .bind(camp.r)
+                    .bind(at)
+                    .execute(&mut **tx)
+                    .await?;
+                }
+            }
+        }
+
+        self.event(
+            tx,
+            defender_id,
+            "settlement.relocated",
+            json!({
+                "by": "fall",
+                "camp": camp.map(|coord| json!({ "q": coord.q, "r": coord.r })),
+                "level": new_level,
+                "refuge_granted": first_fall,
+                "volunteers": volunteers,
+            }),
+        )
+        .await?;
+        Ok(camp)
     }
 
     async fn settle_at(&self, player: Uuid, at: DateTime<Utc>) -> Result<(), MilitaryError> {

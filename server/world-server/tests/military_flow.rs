@@ -649,10 +649,6 @@ async fn repeated_sieges_raze_a_capital_and_it_can_be_refounded() {
     assert!(report.settlement_fell && report.tile_captured);
     assert_eq!(report.siege_breaches, 2);
     assert_eq!(h.owner(b.center).await, Some(c.id.as_uuid()));
-    assert!(matches!(
-        h.service.economy_snapshot(b.id).await,
-        Err(EconomyError::SettlementNotFound)
-    ));
     assert_eq!(
         h.count(
             "SELECT count(*) FROM game_events WHERE player_id = $1 AND event_type = 'settlement.fell'",
@@ -661,6 +657,201 @@ async fn repeated_sieges_raze_a_capital_and_it_can_be_refounded() {
         .await,
         1
     );
+
+    // The defender is not out of the game: the cart is unpacked on land they still hold.
+    let camp = h.service.economy_snapshot(b.id).await.unwrap();
+    assert!(camp.refuge_until.is_some(), "refuge bonuses are active");
+    assert_eq!(camp.refuge_relocations, 1);
+    assert_eq!(camp.settlement_level, 1);
+    let settlement = h.service.settlement(b.id).await.unwrap().unwrap();
+    assert_ne!(settlement.coord, b.center);
+    assert_eq!(h.owner(settlement.coord).await, Some(b.id.as_uuid()));
+
+    let (protected,): (i64,) = sqlx::query_as(
+        "SELECT count(*) FROM world_tiles WHERE owner_player_id = $1 AND protected_until > $2",
+    )
+    .bind(b.id.as_uuid())
+    .bind(h.clock.now())
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    assert!(protected >= 1, "survivors seek refuge behind protection");
+
+    assert!(
+        camp.stocks[ResourceKind::Wood.index()].amount >= 250 + 150,
+        "care package"
+    );
+    let guard = h.service.list_armies(b.id).await.unwrap();
+    assert_eq!(guard.len(), 1);
+    assert_eq!(guard[0].name, "Refugee Guard");
+    assert_eq!(guard[0].troops.spearmen, 6);
+    assert_eq!(guard[0].coord, settlement.coord);
+
+    // Discounted rebuilding: half the wood and half the time.
+    let farm_tile = camp
+        .buildings
+        .first()
+        .map(|b| AxialCoord::new(b.q, b.r))
+        .into_iter()
+        .chain(b.granted.iter().copied())
+        .find(|tile| *tile != settlement.coord && *tile != b.center);
+    let free_tile = farm_tile.and_then(|_| {
+        b.granted
+            .iter()
+            .copied()
+            .find(|tile| *tile != settlement.coord && *tile != b.center)
+    });
+    if let Some(tile) = free_tile
+        && h.owner(tile).await == Some(b.id.as_uuid())
+    {
+        let wood_before = camp.stocks[ResourceKind::Wood.index()].amount;
+        let queued = h
+            .service
+            .queue_build(b.id, tile, tol_model::BuildingKind::Farm)
+            .await
+            .unwrap();
+        assert_eq!(
+            queued.item.completes_at - queued.item.started_at,
+            TimeDelta::seconds(60)
+        );
+        assert_eq!(
+            queued.snapshot.stocks[ResourceKind::Wood.index()].amount,
+            wood_before - 30
+        );
+        h.clock.advance(TimeDelta::seconds(90));
+        let boosted = h.service.economy_snapshot(b.id).await.unwrap();
+        let food_boosted = boosted.stocks[ResourceKind::Food.index()].production_per_hour;
+
+        h.clock.advance(TimeDelta::hours(24 * 8));
+        let later = h.service.economy_snapshot(b.id).await.unwrap();
+        assert!(
+            later.refuge_until.is_none(),
+            "the bonuses end after the window"
+        );
+        assert!(
+            later.stocks[ResourceKind::Food.index()].production_per_hour < food_boosted,
+            "production bonus is gone: boosted {food_boosted}, later {}, buildings {:?}",
+            later.stocks[ResourceKind::Food.index()].production_per_hour,
+            later.buildings
+        );
+    }
+
+    // The cart: one free move of the capital, then no more.
+    let spare = b.granted.iter().copied().find(|tile| {
+        *tile != settlement.coord && *tile != b.center && *tile != free_tile.unwrap_or(b.center)
+    });
+    if h.service
+        .economy_snapshot(b.id)
+        .await
+        .unwrap()
+        .refuge_until
+        .is_none()
+    {
+        assert!(matches!(
+            h.service
+                .relocate_settlement(b.id, spare.unwrap_or(b.center))
+                .await,
+            Err(EconomyError::RelocationUnavailable)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn the_cart_moves_the_capital_once() {
+    let Some(h) = harness().await else {
+        return;
+    };
+    let a = h.open_player().await;
+    let b = h.open_player().await;
+    let c = h.open_player().await;
+    if !h.can_reach(a.center, b.center) || !h.can_reach(c.center, b.center) {
+        return;
+    }
+    for attacker in [&a, &c] {
+        let march = h
+            .arm_and_march(attacker, Troops::new(0, 0, 10), b.center)
+            .await;
+        h.warp_to(march.arrives_at.unwrap());
+        h.service.resolve_due_arrivals().await.unwrap();
+    }
+    let camp = h.service.settlement(b.id).await.unwrap().unwrap().coord;
+    let owned = |tile: &&AxialCoord| **tile != camp && **tile != b.center;
+    let target = b.granted.iter().filter(owned).copied().next();
+    let Some(target) = target else {
+        return;
+    };
+
+    assert!(matches!(
+        h.service
+            .relocate_settlement(b.id, AxialCoord::new(target.q + 500, target.r))
+            .await,
+        Err(EconomyError::InvalidLocation | EconomyError::TileNotOwned)
+    ));
+    assert!(matches!(
+        h.service.relocate_settlement(b.id, camp).await,
+        Err(EconomyError::TileOccupied)
+    ));
+    let moved = h.service.relocate_settlement(b.id, target).await.unwrap();
+    assert_eq!(moved.refuge_relocations, 0);
+    assert_eq!(
+        h.service.settlement(b.id).await.unwrap().unwrap().coord,
+        target
+    );
+    assert!(matches!(
+        h.service.relocate_settlement(b.id, camp).await,
+        Err(EconomyError::RelocationUnavailable)
+    ));
+}
+
+#[tokio::test]
+async fn a_player_left_with_no_land_can_found_a_new_capital_and_keeps_their_wealth() {
+    let Some(h) = harness().await else {
+        return;
+    };
+    let a = h.open_player().await;
+    let b = h.open_player().await;
+    let c = h.open_player().await;
+    if !h.can_reach(a.center, b.center) || !h.can_reach(c.center, b.center) {
+        return;
+    }
+    sqlx::query(
+        "UPDATE world_tiles SET owner_player_id = NULL WHERE owner_player_id = $1 \
+         AND NOT (q = $2 AND r = $3)",
+    )
+    .bind(b.id.as_uuid())
+    .bind(b.center.q)
+    .bind(b.center.r)
+    .execute(&h.pool)
+    .await
+    .unwrap();
+    let gold_before = h.amount(b.id, ResourceKind::Gold).await;
+
+    for attacker in [&a, &c] {
+        let march = h
+            .arm_and_march(attacker, Troops::new(0, 0, 10), b.center)
+            .await;
+        h.warp_to(march.arrives_at.unwrap());
+        h.service.resolve_due_arrivals().await.unwrap();
+    }
+
+    assert!(h.service.settlement(b.id).await.unwrap().is_none());
+    assert!(matches!(
+        h.service.economy_snapshot(b.id).await,
+        Err(EconomyError::SettlementNotFound)
+    ));
+    let (gold, refuge): (i64, Option<DateTime<Utc>>) = sqlx::query_as(
+        "SELECT (SELECT amount FROM player_resources WHERE player_id = $1 AND resource = 3), \
+         refuge_until FROM players WHERE id = $1",
+    )
+    .bind(b.id.as_uuid())
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    assert!(
+        gold >= gold_before - 2 * (gold_before / 5) - 1,
+        "wealth is kept"
+    );
+    assert!(refuge.is_some());
 
     let reborn = h
         .service
@@ -673,7 +864,11 @@ async fn repeated_sieges_raze_a_capital_and_it_can_be_refounded() {
         .await
         .expect("a fallen player can found a new capital");
     assert_ne!(reborn.settlement.coord, b.center);
-    assert!(h.service.economy_snapshot(b.id).await.is_ok());
+    let snapshot = h.service.economy_snapshot(b.id).await.unwrap();
+    assert!(
+        snapshot.refuge_until.is_some(),
+        "comeback bonuses still apply"
+    );
 }
 
 #[tokio::test]

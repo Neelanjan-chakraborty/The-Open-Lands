@@ -1,7 +1,7 @@
 //! Pure territory and warfare rules shared by validation code and tests.
 
 use thiserror::Error;
-use tol_model::{KingdomId, PlayerId, TerrainType};
+use tol_model::{AxialCoord, KingdomId, PlayerId, TerrainType};
 
 /// Maximum number of tiles from a supplied territory that a player may claim.
 pub const DEFAULT_MAX_SUPPLY_DISTANCE: i32 = 3;
@@ -27,6 +27,26 @@ pub const CLAIM_COST_PER_DISTANCE: i64 = 25;
 #[must_use]
 pub fn claim_cost(distance_from_supply: i32) -> i64 {
     BASE_CLAIM_COST + i64::from(distance_from_supply.max(0)) * CLAIM_COST_PER_DISTANCE
+}
+
+/// Where a refugee camp is pitched after a capital falls: empty ground first,
+/// then as far from the danger as possible, then by coordinate for determinism.
+#[must_use]
+pub fn choose_camp_tile(
+    candidates: &[(AxialCoord, bool)],
+    danger: AxialCoord,
+) -> Option<AxialCoord> {
+    candidates
+        .iter()
+        .min_by_key(|(coord, has_building)| {
+            (
+                *has_building,
+                -crate::hex::distance(*coord, danger),
+                coord.q,
+                coord.r,
+            )
+        })
+        .map(|(coord, _)| *coord)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +147,29 @@ pub fn validate_claim(check: &ClaimCheck) -> Result<(), ClaimRejection> {
         return Err(ClaimRejection::InsufficientGold);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod camp_tests {
+    use super::*;
+
+    #[test]
+    fn camps_prefer_empty_ground_then_distance() {
+        let danger = AxialCoord::new(0, 0);
+        let near_empty = AxialCoord::new(1, 0);
+        let far_empty = AxialCoord::new(3, 0);
+        let far_built = AxialCoord::new(5, 0);
+        let picked = choose_camp_tile(
+            &[(far_built, true), (near_empty, false), (far_empty, false)],
+            danger,
+        );
+        assert_eq!(picked, Some(far_empty));
+        assert_eq!(
+            choose_camp_tile(&[(far_built, true), (AxialCoord::new(2, 0), true)], danger),
+            Some(far_built)
+        );
+        assert_eq!(choose_camp_tile(&[], danger), None);
+    }
 }
 
 #[cfg(test)]

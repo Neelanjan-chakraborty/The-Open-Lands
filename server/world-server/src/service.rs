@@ -441,7 +441,7 @@ impl WorldService {
             return Err(TerritoryError::Water);
         }
 
-        let (mut transaction, settlement_level) = self
+        let (mut transaction, settlement_level, in_refuge) = self
             .begin_settled_for_claim(player_id)
             .await
             .map_err(|error| match error {
@@ -498,7 +498,10 @@ impl WorldService {
             return Err(TerritoryError::NoSupplyConnection);
         }
 
-        let cost = rules::claim_cost((distance - 1).max(0));
+        let mut cost = rules::claim_cost((distance - 1).max(0));
+        if in_refuge {
+            cost = cost * (100 - self.economy().refuge.discount_percent) / 100;
+        }
         let gold_remaining: Option<(i64,)> = sqlx::query_as(
             r#"
             UPDATE player_resources

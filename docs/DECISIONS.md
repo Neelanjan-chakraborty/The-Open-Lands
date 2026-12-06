@@ -111,3 +111,12 @@
 **Context:** Outcomes must be reproducible, never client-supplied, and safe under concurrent requests and restarts. Tests need to move time without editing rows.
 
 **Consequences:** Any request or scheduler tick can advance the world, with no background timers in memory. Battles on different tiles run in parallel; only fights over the same tile queue up. Upkeep and rate changes are exact to the arrival instant because both players are settled there.
+
+## ADR-015: A fallen capital is a setback, not elimination
+
+**Decision:** When a capital falls the settlement moves to a surviving tile instead of being deleted, and the player gets time-limited comeback help (protection, supplies, volunteers, production bonus, discounts, one free relocation). Only a player with no land at all loses the settlement row, and they can found a new one.
+
+**Context:** Eliminating a player on the third lost fight punishes the player the game most needs to keep, and cascading deletes would have destroyed their buildings and queue.
+
+**Consequences:** Conquest still costs the defender land, plunder, and a level, but never their whole economy. The bonuses are stored on the player, last a fixed window, and are not renewed by a second fall inside it, so a fallen player cannot farm them. Allies can later offer refuge once alliances exist.
+

@@ -15,7 +15,7 @@ pub use auth::{AuthResponse, LoginRequest, RegisterRequest};
 pub use economy::{
     BuildRequest, BuildingDto, BuildingsResponse, CancelConstructionResponse, CollectResponse,
     ConstructionQueueResponse, ConstructionResponse, DemolishResponse, EconomySnapshotResponse,
-    PopulationDto, QueueItemDto, ResourceAmountsDto,
+    PopulationDto, QueueItemDto, RelocateRequest, ResourceAmountsDto,
 };
 pub use error::{ApiError, ApiErrorBody, FieldError};
 pub use military::{

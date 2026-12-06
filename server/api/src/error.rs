@@ -151,6 +151,7 @@ fn economy_status(error: &tol_world::EconomyError) -> (StatusCode, &'static str)
         EconomyError::Water => (StatusCode::UNPROCESSABLE_ENTITY, "WATER_TILE"),
         EconomyError::TileOccupied => (StatusCode::CONFLICT, "TILE_OCCUPIED"),
         EconomyError::BuildingNotFound => (StatusCode::NOT_FOUND, "BUILDING_NOT_FOUND"),
+        EconomyError::RelocationUnavailable => (StatusCode::CONFLICT, "RELOCATION_UNAVAILABLE"),
         EconomyError::BuildingBusy => (StatusCode::CONFLICT, "BUILDING_BUSY"),
         EconomyError::AlreadyQueued => (StatusCode::CONFLICT, "ALREADY_QUEUED"),
         EconomyError::QueueItemNotFound => (StatusCode::NOT_FOUND, "QUEUE_ITEM_NOT_FOUND"),

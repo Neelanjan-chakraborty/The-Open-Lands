@@ -9,7 +9,7 @@
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::json;
 use sqlx::{FromRow, Postgres, Transaction};
-use tol_config::ResourceCost;
+use tol_config::{EconomyConfig, ResourceCost};
 use tol_core::{
     economy::{self, Derived, OwnedBuilding, RESOURCE_COUNT, StockState},
     worldgen,
@@ -44,6 +44,9 @@ pub struct EconomySnapshot {
     pub supply_bonus: i32,
     pub buildings: Vec<Building>,
     pub queue: Vec<QueueItem>,
+    /// Set while a fallen capital's comeback bonuses are active.
+    pub refuge_until: Option<DateTime<Utc>>,
+    pub refuge_relocations: i32,
 }
 
 #[derive(Debug, Clone)]
@@ -76,9 +79,15 @@ pub(crate) struct Settled {
     pub(crate) gained: [i64; RESOURCE_COUNT],
     /// Food per hour eaten by the player's standing armies.
     pub(crate) upkeep: i64,
+    pub(crate) refuge_until: Option<DateTime<Utc>>,
+    pub(crate) refuge_relocations: i32,
 }
 
 impl Settled {
+    pub(crate) fn in_refuge(&self) -> bool {
+        self.refuge_until.is_some_and(|until| until > self.now)
+    }
+
     pub(crate) fn owned(&self) -> Vec<OwnedBuilding> {
         self.buildings
             .iter()
@@ -196,8 +205,9 @@ impl WorldService {
         )?;
 
         let item_id = QueueItemId::new();
-        self.charge(&mut settled, player_id, &def.cost).await?;
-        let (started_at, completes_at) = (settled.now, settled.now + seconds(def.build_seconds));
+        let (cost, build_seconds) = self.refuge_terms(&settled, &def.cost, def.build_seconds);
+        self.charge(&mut settled, player_id, &cost).await?;
+        let (started_at, completes_at) = (settled.now, settled.now + seconds(build_seconds));
         let inserted = sqlx::query(
             r#"
             INSERT INTO construction_queue
@@ -212,7 +222,7 @@ impl WorldService {
         .bind(settled.settlement_id)
         .bind(kind.code())
         .bind(tile_id)
-        .bind(json!(def.cost))
+        .bind(json!(cost))
         .bind(started_at)
         .bind(completes_at)
         .execute(&mut *settled.transaction)
@@ -232,7 +242,7 @@ impl WorldService {
                 "building": kind.name(),
                 "q": coord.q,
                 "r": coord.r,
-                "cost": def.cost,
+                "cost": cost,
                 "completes_at": completes_at,
             }),
         )
@@ -294,8 +304,9 @@ impl WorldService {
         )?;
 
         let item_id = QueueItemId::new();
-        self.charge(&mut settled, player_id, &def.cost).await?;
-        let (started_at, completes_at) = (settled.now, settled.now + seconds(def.build_seconds));
+        let (cost, build_seconds) = self.refuge_terms(&settled, &def.cost, def.build_seconds);
+        self.charge(&mut settled, player_id, &cost).await?;
+        let (started_at, completes_at) = (settled.now, settled.now + seconds(build_seconds));
         let inserted = sqlx::query(
             r#"
             INSERT INTO construction_queue
@@ -312,7 +323,7 @@ impl WorldService {
         .bind(building_id.as_uuid())
         .bind(building.tile_id)
         .bind(target)
-        .bind(json!(def.cost))
+        .bind(json!(cost))
         .bind(started_at)
         .bind(completes_at)
         .execute(&mut *settled.transaction)
@@ -332,7 +343,7 @@ impl WorldService {
                 "building_id": building_id,
                 "building": building.kind.name(),
                 "target_level": target,
-                "cost": def.cost,
+                "cost": cost,
                 "completes_at": completes_at,
             }),
         )
@@ -377,8 +388,9 @@ impl WorldService {
         economy::check_buildings_required(settled.buildings.len(), def.required_buildings)?;
 
         let item_id = QueueItemId::new();
-        self.charge(&mut settled, player_id, &def.cost).await?;
-        let (started_at, completes_at) = (settled.now, settled.now + seconds(def.build_seconds));
+        let (cost, build_seconds) = self.refuge_terms(&settled, &def.cost, def.build_seconds);
+        self.charge(&mut settled, player_id, &cost).await?;
+        let (started_at, completes_at) = (settled.now, settled.now + seconds(build_seconds));
         let inserted = sqlx::query(
             r#"
             INSERT INTO construction_queue
@@ -392,7 +404,7 @@ impl WorldService {
         .bind(player_id.as_uuid())
         .bind(settled.settlement_id)
         .bind(target)
-        .bind(json!(def.cost))
+        .bind(json!(cost))
         .bind(started_at)
         .bind(completes_at)
         .execute(&mut *settled.transaction)
@@ -410,7 +422,7 @@ impl WorldService {
             json!({
                 "item_id": item_id,
                 "target_level": target,
-                "cost": def.cost,
+                "cost": cost,
                 "completes_at": completes_at,
             }),
         )
@@ -508,6 +520,74 @@ impl WorldService {
             refunded,
             snapshot,
         })
+    }
+
+    /// Use the refugee cart: move the capital to another tile the player owns.
+    /// Available once per fall, while the refuge lasts.
+    pub async fn relocate_settlement(
+        &self,
+        player_id: PlayerId,
+        coord: AxialCoord,
+    ) -> Result<EconomySnapshot, EconomyError> {
+        self.resolve_quietly().await;
+        let mut settled = self.begin_settled(player_id).await?;
+        if !settled.in_refuge() || settled.refuge_relocations <= 0 {
+            return Err(EconomyError::RelocationUnavailable);
+        }
+        let pending = self
+            .pending_items(&mut settled.transaction, player_id)
+            .await?;
+
+        let tile: Option<(i64, i16, Option<Uuid>)> = sqlx::query_as(
+            "SELECT id, terrain, owner_player_id FROM world_tiles \
+             WHERE world_id = $1 AND q = $2 AND r = $3 FOR UPDATE",
+        )
+        .bind(self.record().id)
+        .bind(coord.q)
+        .bind(coord.r)
+        .fetch_optional(&mut *settled.transaction)
+        .await?;
+        let (tile_id, terrain, owner) = tile.ok_or(EconomyError::InvalidLocation)?;
+        if owner != Some(player_id.as_uuid()) {
+            return Err(EconomyError::TileNotOwned);
+        }
+        if !TerrainType::from_code(terrain).is_some_and(TerrainType::is_claimable) {
+            return Err(EconomyError::Water);
+        }
+        let occupied = tile_id == settled.settlement_tile_id
+            || settled
+                .buildings
+                .iter()
+                .any(|building| building.tile_id == tile_id)
+            || pending
+                .iter()
+                .any(|(item, _)| item.kind == QueueKind::Build && item.coord == Some(coord));
+        if occupied {
+            return Err(EconomyError::TileOccupied);
+        }
+
+        sqlx::query("UPDATE settlements SET tile_id = $2 WHERE id = $1")
+            .bind(settled.settlement_id)
+            .bind(tile_id)
+            .execute(&mut *settled.transaction)
+            .await?;
+        sqlx::query("UPDATE players SET refuge_relocations = refuge_relocations - 1 WHERE id = $1")
+            .bind(player_id.as_uuid())
+            .execute(&mut *settled.transaction)
+            .await?;
+        settled.settlement_tile_id = tile_id;
+        settled.refuge_relocations -= 1;
+        self.event(
+            &mut settled.transaction,
+            player_id,
+            "settlement.relocated",
+            json!({ "q": coord.q, "r": coord.r, "by": "cart" }),
+        )
+        .await?;
+
+        let snapshot = self.snapshot_in(&mut settled, player_id).await?;
+        settled.transaction.commit().await?;
+        Ok(snapshot)
     }
 
     /// Remove a completed building, refunding a share of everything spent on
@@ -701,6 +781,11 @@ impl WorldService {
             settlement.ok_or(EconomyError::SettlementNotFound)?;
 
         let mut buildings = load_buildings(&mut transaction, player_id).await?;
+        let (refuge_until, refuge_relocations): (Option<DateTime<Utc>>, i32) =
+            sqlx::query_as("SELECT refuge_until, refuge_relocations FROM players WHERE id = $1")
+                .bind(player_id.as_uuid())
+                .fetch_one(&mut *transaction)
+                .await?;
         let mut upkeep = {
             let (spearmen, archers, cavalry): (i64, i64, i64) = sqlx::query_as(
                 "SELECT COALESCE(SUM(spearmen), 0)::BIGINT, COALESCE(SUM(archers), 0)::BIGINT, \
@@ -730,8 +815,16 @@ impl WorldService {
                     level: building.level,
                 })
                 .collect();
-            let derived = economy::derive(economy, level, &owned, upkeep);
-            advance_tracking(&mut stocks, &derived, item.completes_at, &mut starving);
+            advance_refuge(
+                economy,
+                level,
+                &owned,
+                upkeep,
+                refuge_until,
+                &mut stocks,
+                &mut starving,
+                item.completes_at,
+            );
 
             match item.kind {
                 QueueKind::Build => {
@@ -839,7 +932,8 @@ impl WorldService {
         let military = &economy.military;
         let interval = TimeDelta::seconds(military.desertion_interval_seconds);
         for _ in 0..1_000 {
-            let derived = economy::derive(economy, level, &owned, upkeep);
+            let bonus = refuge_bonus(economy, refuge_until, stocks[0].updated_at);
+            let derived = economy::derive(economy, level, &owned, upkeep, bonus);
             let food = stocks[ResourceKind::Food.index()];
             if starving.is_none()
                 && food.amount == 0
@@ -850,11 +944,15 @@ impl WorldService {
             let boundary = starving
                 .map(|since| since + interval)
                 .filter(|at| *at <= now);
-            advance_tracking(
+            advance_refuge(
+                economy,
+                level,
+                &owned,
+                upkeep,
+                refuge_until,
                 &mut stocks,
-                &derived,
-                boundary.unwrap_or(now),
                 &mut starving,
+                boundary.unwrap_or(now),
             );
             match boundary {
                 None => break,
@@ -895,6 +993,8 @@ impl WorldService {
             buildings,
             gained,
             upkeep,
+            refuge_until,
+            refuge_relocations,
         })
     }
 
@@ -959,9 +1059,10 @@ impl WorldService {
     pub(crate) async fn begin_settled_for_claim(
         &self,
         player_id: PlayerId,
-    ) -> Result<(Transaction<'static, Postgres>, i32), EconomyError> {
+    ) -> Result<(Transaction<'static, Postgres>, i32, bool), EconomyError> {
         let settled = self.begin_settled(player_id).await?;
-        Ok((settled.transaction, settled.level))
+        let refuge = settled.in_refuge();
+        Ok((settled.transaction, settled.level, refuge))
     }
 
     /// Recompute stored rates and capacity after troops or buildings changed
@@ -977,12 +1078,31 @@ impl WorldService {
         persist_stocks(&mut settled.transaction, player_id, &settled.stocks).await
     }
 
+    /// Construction cost and time after any refuge discount.
+    pub(crate) fn refuge_terms(
+        &self,
+        settled: &Settled,
+        cost: &ResourceCost,
+        seconds: i64,
+    ) -> (ResourceCost, i64) {
+        if !settled.in_refuge() {
+            return (*cost, seconds);
+        }
+        let keep = 100 - self.economy().refuge.discount_percent;
+        (cost.scaled(keep, 100), (seconds * keep / 100).max(1))
+    }
+
     pub(crate) fn derived_for(&self, settled: &Settled) -> Derived {
         economy::derive(
             self.economy(),
             settled.level,
             &settled.owned(),
             settled.upkeep,
+            if settled.in_refuge() {
+                self.economy().refuge.production_bonus_percent
+            } else {
+                0
+            },
         )
     }
 
@@ -1113,6 +1233,12 @@ impl WorldService {
             supply_bonus: derived.supply_bonus,
             buildings: settled.buildings.clone(),
             queue,
+            refuge_until: settled.refuge_until.filter(|until| *until > settled.now),
+            refuge_relocations: if settled.in_refuge() {
+                settled.refuge_relocations
+            } else {
+                0
+            },
         })
     }
 
@@ -1125,6 +1251,46 @@ impl WorldService {
         let snapshot = self.snapshot_in(&mut settled, player_id).await?;
         settled.transaction.commit().await?;
         Ok(CommandOutcome { item, snapshot })
+    }
+}
+
+fn refuge_bonus(
+    config: &EconomyConfig,
+    refuge_until: Option<DateTime<Utc>>,
+    cursor: DateTime<Utc>,
+) -> i64 {
+    if refuge_until.is_some_and(|until| cursor < until) {
+        config.refuge.production_bonus_percent
+    } else {
+        0
+    }
+}
+
+/// Advance to `to`, splitting at the instant the refuge bonus ends so the
+/// bonus applies to exactly the time it was active.
+#[allow(clippy::too_many_arguments)]
+fn advance_refuge(
+    config: &EconomyConfig,
+    level: i32,
+    owned: &[OwnedBuilding],
+    upkeep: i64,
+    refuge_until: Option<DateTime<Utc>>,
+    stocks: &mut [StockState; RESOURCE_COUNT],
+    starving: &mut Option<DateTime<Utc>>,
+    to: DateTime<Utc>,
+) {
+    let cursor = stocks[0].updated_at;
+    let mut step = |at: DateTime<Utc>, bonus: i64| {
+        let derived = economy::derive(config, level, owned, upkeep, bonus);
+        advance_tracking(stocks, &derived, at, starving);
+    };
+    match refuge_until {
+        Some(until) if cursor < until && until < to => {
+            step(until, config.refuge.production_bonus_percent);
+            step(to, 0);
+        }
+        Some(until) if cursor < until => step(to, config.refuge.production_bonus_percent),
+        _ => step(to, 0),
     }
 }
 
