@@ -15,16 +15,19 @@ pub enum BuildingKind {
     Market,
     House,
     Storehouse,
+    /// Frontier-only resource extractor with upkeep and a defensive effect.
+    Outpost,
 }
 
 impl BuildingKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Farm,
         Self::Lumberyard,
         Self::Quarry,
         Self::Market,
         Self::House,
         Self::Storehouse,
+        Self::Outpost,
     ];
 
     #[must_use]
@@ -36,6 +39,7 @@ impl BuildingKind {
             Self::Market => 3,
             Self::House => 4,
             Self::Storehouse => 5,
+            Self::Outpost => 6,
         }
     }
 
@@ -48,6 +52,7 @@ impl BuildingKind {
             3 => Some(Self::Market),
             4 => Some(Self::House),
             5 => Some(Self::Storehouse),
+            6 => Some(Self::Outpost),
             _ => None,
         }
     }
@@ -61,6 +66,7 @@ impl BuildingKind {
             Self::Market => "market",
             Self::House => "house",
             Self::Storehouse => "storehouse",
+            Self::Outpost => "outpost",
         }
     }
 }
@@ -110,6 +116,9 @@ pub struct Building {
     pub damaged: bool,
     pub captured_from: Option<PlayerId>,
     pub captured_at: Option<DateTime<Utc>>,
+    /// The natural resource under the building and how rich it is (for extractors).
+    pub tile_resource: Option<crate::resources::ResourceKind>,
+    pub richness: u8,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

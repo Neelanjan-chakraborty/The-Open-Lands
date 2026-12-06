@@ -455,3 +455,105 @@ async fn leaderboards_rank_land_and_cap_farmed_wins() {
     );
     assert_eq!(mine.unwrap().rank, 1);
 }
+
+#[tokio::test]
+async fn refunds_that_do_not_fit_are_held_and_collected_exactly_once() {
+    let Some(h) = harness().await else {
+        return;
+    };
+    let a = h.open_player().await;
+    let b = h.open_player().await;
+    h.set_amounts(a.id, 1_000, 1_000, 1_000, 1_000).await;
+    h.set_amounts(b.id, 1_000, 1_000, 1_000, 1_000).await;
+    let gold = |id| {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT amount FROM player_resources WHERE player_id = $1 AND resource = 3",
+        )
+        .bind(id)
+        .fetch_one(&h.pool)
+    };
+
+    let offer = h
+        .service
+        .propose_alliance(a.id, b.id, tribute(0, 100), 48)
+        .await
+        .unwrap();
+    assert_eq!(gold(a.id.as_uuid()).await.unwrap(), 900);
+    // Storage fills up while the pledge is in escrow.
+    sqlx::query("UPDATE player_resources SET amount = 1000 WHERE player_id = $1 AND resource = 3")
+        .bind(a.id.as_uuid())
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    h.service.answer_proposal(b.id, offer.id).await.unwrap();
+
+    assert_eq!(
+        gold(a.id.as_uuid()).await.unwrap(),
+        1_000,
+        "storage is full"
+    );
+    let held = h.service.economy_snapshot(a.id).await.unwrap().held;
+    assert_eq!(held.gold, 100, "the refund is held, not destroyed");
+
+    let nothing = h.service.collect_held(a.id).await.unwrap();
+    assert_eq!(nothing.gained.gold, 0, "no room, nothing moves");
+    assert_eq!(nothing.snapshot.held.gold, 100);
+
+    sqlx::query("UPDATE player_resources SET amount = 950 WHERE player_id = $1 AND resource = 3")
+        .bind(a.id.as_uuid())
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    let partial = h.service.collect_held(a.id).await.unwrap();
+    assert_eq!(partial.gained.gold, 50, "a partial claim fills the room");
+    assert_eq!(partial.snapshot.held.gold, 50);
+
+    sqlx::query("UPDATE player_resources SET amount = 800 WHERE player_id = $1 AND resource = 3")
+        .bind(a.id.as_uuid())
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    let mut tasks = Vec::new();
+    for _ in 0..6 {
+        let service = h.service.clone();
+        let player = a.id;
+        tasks.push(tokio::spawn(
+            async move { service.collect_held(player).await },
+        ));
+    }
+    let mut paid = 0;
+    for task in tasks {
+        paid += task.await.unwrap().unwrap().gained.gold;
+    }
+    assert_eq!(paid, 50, "concurrent collectors never pay a claim twice");
+    assert_eq!(gold(a.id.as_uuid()).await.unwrap(), 850);
+    assert_eq!(h.service.economy_snapshot(a.id).await.unwrap().held.gold, 0);
+}
+
+#[tokio::test]
+async fn a_wronged_ally_with_full_storage_still_receives_the_breakers_share() {
+    let Some(h) = harness().await else {
+        return;
+    };
+    let a = h.open_player().await;
+    let b = h.open_player().await;
+    h.set_amounts(a.id, 800, 800, 800, 800).await;
+    h.set_amounts(b.id, 800, 800, 800, 800).await;
+    let offer = h
+        .service
+        .propose_alliance(a.id, b.id, tribute(0, 100), 48)
+        .await
+        .unwrap();
+    let pact = h.service.accept_alliance(b.id, offer.id).await.unwrap();
+    sqlx::query("UPDATE player_resources SET amount = 1000 WHERE player_id = $1 AND resource = 3")
+        .bind(b.id.as_uuid())
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    h.service.break_alliance(a.id, pact.id).await.unwrap();
+    let held = h.service.economy_snapshot(b.id).await.unwrap().held;
+    assert_eq!(
+        held.gold, 150,
+        "own pledge plus half the breaker's, all preserved"
+    );
+}

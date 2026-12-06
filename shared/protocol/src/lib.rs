@@ -4,6 +4,7 @@
 //! these DTOs so internal schema changes do not leak to clients.
 
 pub mod auth;
+pub mod completion;
 pub mod economy;
 pub mod error;
 pub mod military;
@@ -14,6 +15,13 @@ pub mod world;
 pub mod world_state;
 
 pub use auth::{AuthResponse, LoginRequest, RegisterRequest};
+pub use completion::{
+    AdjustTributeRequest, CombatHistoryEntryDto, CombatHistoryResponse, CombatRankingResponse,
+    CombatStatsResponse, DefenceGrantRequest, DefenceRequestBody, IntelDto, LiveClientMessage,
+    LiveServerMessage, PoliciesResponse, PolicyDto, PolicyLogEntryDto, PolicyLogResponse, RankDto,
+    SetPolicyRequest, SetVisionRequest, TributeEntryDto, TributeResponse, VisibleArmyDto,
+    VisibleTileDto, VisionLevelDto, VisionResponse, WarReportEntryDto, WarReportResponse,
+};
 pub use economy::{
     BuildRequest, BuildingDto, BuildingsResponse, CancelConstructionResponse, CollectResponse,
     ConstructionQueueResponse, ConstructionResponse, DemolishResponse, EconomySnapshotResponse,

@@ -8,30 +8,38 @@ mod chronicle;
 mod clock;
 mod economy;
 mod error;
+mod history;
 mod kingdom;
 mod live;
 mod military;
 mod outbox;
+mod policy;
 mod record;
 mod service;
 mod social;
 mod territory;
+mod tribute;
+mod vision;
 
 pub use chronicle::ChronicleRow;
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use economy::{CancelOutcome, CollectOutcome, CommandOutcome, EconomySnapshot, StockView};
 pub use error::{
-    ConquestError, EconomyError, KingdomError, MilitaryError, SocialError, TerritoryError,
-    WorldError,
+    AllyError, ConquestError, EconomyError, KingdomError, MilitaryError, SocialError,
+    TerritoryError, WorldError,
 };
+pub use history::{HistoryRow, LifetimeStats, Period, RankRow, Scope, WarSideRow};
 pub use kingdom::{KingdomView, MemberView, TreatyRow, WarRow};
 pub use live::{LiveRegistry, LiveView, PresenceGuard};
 pub use military::RecruitOutcome;
 pub use outbox::{DispatchReport, LogSink, OutboxSink};
+pub use policy::{PolicyLogRow, PolicyView};
 pub use record::WorldRecord;
 pub use service::{ClaimOutcome, FoundSettlementOutcome, WorldService};
 pub use social::{AllianceProposalRow, AllianceRow, Board, ChatRow, ChatTarget, LeaderboardEntry};
 pub use territory::{HomelandView, ProvinceView, ReconcileReport, SiegeRow};
+pub use tribute::TributeRow;
+pub use vision::{IntelEntry, VisibleArmy, VisibleTile, VisionLevel, VisionView};
 
 use sqlx::PgPool;
 use tol_config::WorldConfig;

@@ -36,6 +36,8 @@ pub enum AppError {
     #[error(transparent)]
     Social(#[from] tol_world::SocialError),
     #[error(transparent)]
+    Ally(#[from] tol_world::AllyError),
+    #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
 
@@ -94,6 +96,9 @@ impl AppError {
                 tol_world::TerritoryError::InsufficientGold => {
                     (StatusCode::CONFLICT, "INSUFFICIENT_GOLD")
                 }
+                tol_world::TerritoryError::PolicyForbids => {
+                    (StatusCode::FORBIDDEN, "POLICY_FORBIDS")
+                }
                 tol_world::TerritoryError::UnderOccupation => {
                     (StatusCode::CONFLICT, "UNDER_OCCUPATION")
                 }
@@ -112,6 +117,7 @@ impl AppError {
             Self::Conquest(error) => conquest_status(error),
             Self::Kingdom(error) => kingdom_status(error),
             Self::Social(error) => social_status(error),
+            Self::Ally(error) => ally_status(error),
             Self::World(_) | Self::Internal(_) => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR")
             }
@@ -168,6 +174,10 @@ impl AppError {
                 }
                 other => other.to_string(),
             },
+            Self::Ally(error) => match error {
+                tol_world::AllyError::Database(_) => "an internal error occurred".to_string(),
+                other => other.to_string(),
+            },
             Self::Internal(_) => "an internal error occurred".to_string(),
         }
     }
@@ -184,6 +194,14 @@ fn economy_status(error: &tol_world::EconomyError) -> (StatusCode, &'static str)
         EconomyError::Water => (StatusCode::UNPROCESSABLE_ENTITY, "WATER_TILE"),
         EconomyError::TileOccupied => (StatusCode::CONFLICT, "TILE_OCCUPIED"),
         EconomyError::BuildingNotFound => (StatusCode::NOT_FOUND, "BUILDING_NOT_FOUND"),
+        EconomyError::OutpostNeedsFrontier => {
+            (StatusCode::UNPROCESSABLE_ENTITY, "OUTPOST_NEEDS_FRONTIER")
+        }
+        EconomyError::OutpostNoResource => {
+            (StatusCode::UNPROCESSABLE_ENTITY, "OUTPOST_NO_RESOURCE")
+        }
+        EconomyError::OutpostTooClose => (StatusCode::UNPROCESSABLE_ENTITY, "OUTPOST_TOO_CLOSE"),
+        EconomyError::OutpostLimit => (StatusCode::CONFLICT, "OUTPOST_LIMIT"),
         EconomyError::HomelandFixed => (StatusCode::CONFLICT, "HOMELAND_FIXED"),
         EconomyError::RelocationUnavailable => (StatusCode::CONFLICT, "RELOCATION_UNAVAILABLE"),
         EconomyError::BuildingBusy => (StatusCode::CONFLICT, "BUILDING_BUSY"),
@@ -236,6 +254,19 @@ fn conquest_status(error: &tol_world::ConquestError) -> (StatusCode, &'static st
         E::ProvinceNotFound => (StatusCode::NOT_FOUND, "PROVINCE_NOT_FOUND"),
         E::SiegeNotFound => (StatusCode::NOT_FOUND, "SIEGE_NOT_FOUND"),
         E::Database(_) | E::Corrupt(_) => (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR"),
+    }
+}
+
+fn ally_status(error: &tol_world::AllyError) -> (StatusCode, &'static str) {
+    use tol_world::AllyError as E;
+
+    match error {
+        E::AllianceNotFound => (StatusCode::NOT_FOUND, "ALLIANCE_NOT_FOUND"),
+        E::NotAllianceParty => (StatusCode::FORBIDDEN, "NOT_ALLIANCE_PARTY"),
+        E::TileNotOwned => (StatusCode::FORBIDDEN, "TILE_NOT_OWNED"),
+        E::NoSettlement => (StatusCode::NOT_FOUND, "SETTLEMENT_NOT_FOUND"),
+        E::BadRadius => (StatusCode::UNPROCESSABLE_ENTITY, "BAD_RADIUS"),
+        E::Database(_) => (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR"),
     }
 }
 
@@ -293,6 +324,8 @@ fn kingdom_status(error: &tol_world::KingdomError) -> (StatusCode, &'static str)
         E::Unfair => (StatusCode::CONFLICT, "UNFAIR_WAR"),
         E::TargetProtected => (StatusCode::CONFLICT, "TERRITORY_PROTECTED"),
         E::Vassalage => (StatusCode::CONFLICT, "VASSALAGE"),
+        E::PolicyForbids => (StatusCode::FORBIDDEN, "POLICY_FORBIDS"),
+        E::PolicyInvalid(_) => (StatusCode::UNPROCESSABLE_ENTITY, "POLICY_INVALID"),
         E::Allied => (StatusCode::CONFLICT, "ALLIED"),
         E::Backstab => (StatusCode::CONFLICT, "BACKSTAB_COOLDOWN"),
         E::WarNotFound => (StatusCode::NOT_FOUND, "WAR_NOT_FOUND"),

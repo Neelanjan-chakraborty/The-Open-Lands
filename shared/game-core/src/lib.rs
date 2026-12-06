@@ -8,6 +8,7 @@ pub mod combat;
 pub mod economy;
 pub mod hex;
 pub mod pathfinding;
+pub mod policy;
 pub mod province;
 pub mod realtime;
 pub mod rules;

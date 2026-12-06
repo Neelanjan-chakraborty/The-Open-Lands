@@ -156,3 +156,29 @@
 
 **Consequences:** Escrow is neither a bank nor a wealth channel: it is refunded, capped, and strictly lossy to abuse. Benefits are non-aggression and welcome on allied land; shared vision and joint defence are future work.
 
+## ADR-021: Keep WebSocket for live battles; Lightyear is a documented migration path
+
+**Evaluation (Lightyear 0.31.0).** Version: it depends on `bevy_app`/`bevy_ecs` 0.20, so it is compatible with this repository's Bevy 0.20.1. But it also depends on `aeronet_io 0.22.0-rc.1` (a release candidate), and it is an ECS-to-ECS replication, prediction and interpolation layer: both ends must be Bevy `App`s. The server here is Axum/Tokio, not a Bevy app, and the client does not talk to the API yet (Phase 6). The data to move is a snapshot of at most ~10 squads at 10 Hz plus a handful of orders, with no client-side prediction (orders apply on the next server tick and positions are interpolated visually), so replication, prediction and bandwidth tuning would add machinery without adding capability. Android needs no special support for WebSocket; UDP/WebTransport stacks add NAT and platform work.
+
+**Decision:** keep the WebSocket transport, make the messages transport-neutral and typed (`LiveServerMessage`, `LiveClientMessage` in `tol-protocol`), keep game logic in `tol-core::realtime` and `WorldService` with no networking types, and keep a single networking implementation.
+
+**Migration path:** when the Bevy client exists, add a `battle-gateway` crate that runs a headless Bevy app with Lightyear, subscribes to `WorldService::subscribe_live`, forwards `Snapshot` as a Lightyear message and feeds orders into `submit_live_command`; reconnect recovery already works by resending the battle and snapshot. The WebSocket route can stay for tooling and tests. No game logic changes.
+
+## ADR-022: Refunds are held, never destroyed
+
+**Decision:** Money owed to a player (escrow, returned offers, forfeited shares, cancelled construction, tribute) is credited up to storage and the remainder is parked in `resource_claims`, collected on demand under the resource lock. Gifts are not owed and still clamp.
+
+**Consequences:** Escrow cannot lose value to a full store, claims are idempotent and race-free, and total value is conserved (tested).
+
+## ADR-023: Tribute from production, settled without cross-player locks
+
+**Decision:** Tribute is a percentage of net production measured inside the vassal's own settle, recorded in a ledger, and delivered in the overlord's settle.
+
+**Consequences:** Deterministic, impossible to take from wealth that was not produced, auditable on both sides, and free of two-player lock cycles.
+
+## ADR-024: Policies are data, outposts are buildings
+
+**Decision:** Kingdom governance is a typed registry plus generic storage, history and delayed activation; outposts reuse the building system with config-driven limits instead of a parallel structure.
+
+**Consequences:** New policies and building variants are small additions; ownership, conquest and attribution rules apply to outposts for free.
+

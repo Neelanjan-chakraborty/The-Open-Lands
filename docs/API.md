@@ -438,7 +438,60 @@ Matchmaking is the war itself: when an army reaches hostile land (or enemy armie
 - **Fair by construction:** the server owns the simulation; clients send only orders (`advance`, `hold`, `retreat`, `focus`, `move_to`, and each squad's ability). Orders are validated, limited to 10 per second, applied at the next server tick, and logged. Both sides receive identical full-state snapshots, and the same rules, terrain bonuses and counters apply to both. Rock-paper-scissors counters (spears beat horse, horse beat archers, archers beat spears) and abilities (shield wall, volley, charge) reward tactics.
 - **Recovery:** inputs and accepted orders are stored as they happen; after a crash the API and scheduler finish open battles by replaying them.
 
-`GET /api/v1/battles/live/ws` upgrades to a WebSocket (send the normal `Authorization` header). Connecting marks you present. Server messages: `{"type":"waiting"}`, `{"type":"battle","battle_id","side","snapshot"}`, `{"type":"snapshot","battle_id","snapshot"}`, `{"type":"finished"}`, `{"type":"error","message"}`. Client message: `{"squad":"cavalry","action":{"type":"order","order":{"type":"retreat"}}}` or `{"squad":"archer","action":{"type":"ability"}}`; orders `advance`, `hold`, `retreat`, `focus{target}`, `move_to{x,y}` (arena 4000 x 2400). Lightyear is not used: it needs the Bevy client, so the transport sits behind the same snapshot/order messages and can be swapped in Phase 6.
+`GET /api/v1/battles/live/ws` upgrades to a WebSocket (send the normal `Authorization` header). Connecting marks you present. Server messages: `{"type":"waiting"}`, `{"type":"battle","battle_id","side","snapshot"}`, `{"type":"snapshot","battle_id","snapshot"}`, `{"type":"finished"}`, `{"type":"error","message"}`. Client message: `{"squad":"cavalry","action":{"type":"order","order":{"type":"retreat"}}}` or `{"squad":"archer","action":{"type":"ability"}}`; orders `advance`, `hold`, `retreat`, `focus{target}`, `move_to{x,y}` (arena 4000 x 2400). The messages are the typed, transport-neutral `LiveServerMessage` / `LiveClientMessage` in `tol-protocol`; see ADR-021 for why the transport is a WebSocket and how Lightyear would plug in. A reconnecting client is sent `battle` with the current snapshot again, so recovery needs no special protocol.
+
+## Held refunds (escrow overflow)
+
+Money owed to a player never disappears. When a refund (alliance escrow, a cancelled offer, a pact breaker's forfeited share, construction cancelled by conquest, vassal tribute) does not fit in storage, the remainder is parked in `resource_claims` and shown as `held` in every economy response. `POST /api/v1/economy/claims/collect` moves as much as fits into the stockpile and keeps the rest. It is safe to call repeatedly or concurrently: claims are consumed under the player's resource lock, so none is paid twice. Gifts (the refuge care package) are not owed money and still clamp to storage.
+
+## Shared vision and joint defence
+
+Allies can share what they see. Each ally decides for themselves, and sharing only exists while the alliance does (it ends with a break, a dissolve, or expiry).
+
+- `POST /alliances/{id}/vision` `{ "level": "map" | "full" | null }` sets what *you* share with that pact (`null` stops).
+- `GET /vision?q=&r=&radius=` (radius 1-12) returns only what the server decides you may see: tiles and armies inside your own sight (settlement 5, armies 3, owned tiles 1) plus your allies' sight. Each item says `via: "own"` or `"allied"`. A `map` share shows an ally's territory and *their own* armies, **never enemy units**; `full` also shares the enemy units the ally can currently see. Remembered scouting `intel` (yours and allies') is returned with its age. Nothing outside your permitted sight is transmitted.
+- `POST /alliances/{id}/defence` `{ "enabled": true }`: you permit allied armies standing on *your* land to defend it (off by default).
+- `POST /alliances/{id}/defence/request` `{ "q", "r" }` asks your ally for help at a tile you own (a message in your direct chat).
+
+Joint defence rules: allied armies stand on allied land freely (as before) but defend only while the owner's grant and the alliance are both live *at the moment of the clash*; at most 20 supply of allied troops join one defence; allied armies are fought as separate armies, lose units as their own owners, and are recorded as `ally_defender` in the battle history; plunder is taken only from the land's owner; allied armies still cost their owner upkeep. When a pact ends, any army standing on the former partner's land is sent home.
+
+## Vassal tribute
+
+Vassalage (agreed by treaty) now has teeth. Whenever a member of a vassal kingdom's economy settles, `tribute_percent` of what they **produced** since the last settle (net growth of the stock, so never more than was produced and never from existing wealth) is debited and recorded in `tribute_ledger`. The overlord's ruler is credited in their own next settle (through the held-refund path, so a full store never destroys it). Vassal and overlord see the same records (`GET /vassalage/tribute?before=&limit=`), with statuses `pending`, `delivered` and `missed`.
+
+- The overlord ruler can **lower** the rate or **suspend/resume** collection (`POST /kingdoms/me/vassals/{id}/tribute` `{ "percent"?, "suspended"? }`); a suspended period is recorded as `missed` and nothing is debited. Raising the rate needs a new vassalage treaty the vassal accepts (cap 30%).
+- `POST /kingdoms/me/vassals/{id}/release` frees the vassal; the vassal can also break free (`POST /kingdoms/me/vassalage/break`). Tribute stops from the next settle; already-earned pending tribute is still delivered.
+
+## Kingdom laws and policies
+
+A small typed registry (`tol-core::policy`) of governance settings, stored per kingdom with full history.
+
+| Key | Values | Effect |
+| --- | --- | --- |
+| `military.war_declaration` | `ruler`, `ruler_and_governors` | who may declare war for the kingdom |
+| `political.invitations` | `ruler`, `ruler_and_governors` | who may invite members |
+| `territorial.expansion` | `anyone`, `governors` | whether plain members may claim frontier land |
+| `territorial.outposts_per_member` | 0-5 | caps outposts per member (also capped by the server limit) |
+
+Only the ruler changes policies. A change is logged immediately and becomes active after a delay (1 hour by default), is evaluated live for every member (so existing members get the new permissions), and never touches treaties, offers or sieges already in flight. `GET /kingdoms/me/policies`, `POST /kingdoms/me/policies` `{ "key", "value" }`, `GET /kingdoms/me/policies/log`. New policies are one entry in the registry; storage, history and delay are generic.
+
+## Outposts
+
+`outpost` is a building kind (`POST /buildings` with `"kind": "outpost"`) with real limits: **frontier land only** (never a homeland), on a tile **with a natural resource**, at least 2 hexes from your capital, at most 3 per player (and per the kingdom policy above), and **gold upkeep** every hour. It extracts the tile's resource in proportion to its richness, adds fortification (+25% per level) and a garrison (2 free defenders per level) on its tile, and follows the normal ownership rules: the province controller and the building's owner stay separate, a captured outpost is kept (damaged, with its builder and culture recorded), and an outpost must be demolished before its tile can be abandoned. Errors: `OUTPOST_NEEDS_FRONTIER`, `OUTPOST_NO_RESOURCE`, `OUTPOST_TOO_CLOSE`, `OUTPOST_LIMIT`.
+
+## Combat history
+
+`battle_participants` keeps one row per participant per battle, recording the kingdom and war *as they were*, so history survives leaving a kingdom or a kingdom collapsing.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /leaderboards/combat/history?scope=player\|kingdom&period=day\|week\|month\|season\|all&limit=&offset=` | Paginated rankings with wins, losses, score, units deployed and lost. A season is 90 days from world creation |
+| `GET /combat/history?before=&limit=` | Your own battles, newest first (keyset pagination) |
+| `GET /combat/stats` | Lifetime totals, including homeland and siege battles |
+| `GET /kingdoms/{id}/combat?before=&limit=` | A kingdom's record, even after it collapsed |
+| `GET /wars/{id}/report` | Per-participant totals for one war |
+
+Scoring caps wins against the same opponent at 3 per day. The 7-day `GET /leaderboards/combat` board is unchanged.
 
 ## Chat
 

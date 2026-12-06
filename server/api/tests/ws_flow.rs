@@ -1,0 +1,355 @@
+//! End-to-end WebSocket test with real clients against the real router and a
+//! live PostgreSQL. Skipped unless `DATABASE_URL` is set.
+
+use std::{net::SocketAddr, sync::Arc, time::Duration};
+
+use chrono::{TimeDelta, Utc};
+use futures_util::{SinkExt, StreamExt};
+use sqlx::postgres::PgPoolOptions;
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{Message, client::IntoClientRequest},
+};
+use tol_api::{AppConfig, AppState, auth::jwt};
+use tol_config::{EconomyConfig, ProtectionConfig, WorldConfig};
+use tol_model::{PlayerId, Troops};
+use tol_protocol::LiveServerMessage;
+use tol_world::{Clock, ManualClock, WorldService, ensure_world};
+use uuid::Uuid;
+
+type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
+const SECRET: &str = "ws-test-secret-0123456789abcdef0123456789abcdef";
+
+struct Player {
+    id: PlayerId,
+    token: String,
+    center: tol_model::AxialCoord,
+}
+
+async fn add_player(pool: &sqlx::PgPool, service: &WorldService, clock: &ManualClock) -> Player {
+    let user = Uuid::now_v7();
+    let id = PlayerId::new();
+    sqlx::query(
+        "INSERT INTO users (id, username, username_lower, password_hash) VALUES ($1, $2, $2, 'x')",
+    )
+    .bind(user)
+    .bind(format!("u{}", user.simple()))
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO players (id, user_id, world_id, display_name, civilization) VALUES ($1, $2, $3, 'Tester', 'Test')",
+    )
+    .bind(id.as_uuid())
+    .bind(user)
+    .bind(service.record().id)
+    .execute(pool)
+    .await
+    .unwrap();
+    let founded = service
+        .found_settlement(id, "Camp".into(), None, clock.now() - TimeDelta::hours(1))
+        .await
+        .unwrap();
+    let (token, _) = jwt::issue(SECRET, user, id.as_uuid(), Duration::from_secs(3_600)).unwrap();
+    Player {
+        id,
+        token,
+        center: founded.settlement.coord,
+    }
+}
+
+async fn connect(
+    addr: SocketAddr,
+    token: Option<&str>,
+) -> Result<Socket, tokio_tungstenite::tungstenite::Error> {
+    let mut request = format!("ws://{addr}/api/v1/battles/live/ws")
+        .into_client_request()
+        .unwrap();
+    if let Some(token) = token {
+        request
+            .headers_mut()
+            .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    }
+    connect_async(request).await.map(|(socket, _)| socket)
+}
+
+async fn next(socket: &mut Socket) -> LiveServerMessage {
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(5), socket.next())
+            .await
+            .expect("the server answers in time")
+            .expect("the socket stays open")
+            .expect("a readable frame");
+        if let Message::Text(text) = message {
+            return serde_json::from_str(&text).expect("a valid server message");
+        }
+    }
+}
+
+async fn until_tick(socket: &mut Socket, battle: Uuid, tick: i64) {
+    loop {
+        match next(socket).await {
+            LiveServerMessage::Snapshot {
+                battle_id,
+                snapshot,
+            } => {
+                assert_eq!(battle_id, Some(battle));
+                if snapshot.tick >= tick {
+                    return;
+                }
+            }
+            other => panic!("expected snapshots, got {other:?}"),
+        }
+    }
+}
+
+async fn send(socket: &mut Socket, text: &str) {
+    socket
+        .send(Message::Text(text.to_string().into()))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn real_clients_play_a_live_battle_over_websockets() {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        eprintln!("DATABASE_URL not set; skipping");
+        return;
+    };
+    let pool = PgPoolOptions::new()
+        .max_connections(8)
+        .connect(&url)
+        .await
+        .unwrap();
+    sqlx::migrate!("../../database/migrations")
+        .run(&pool)
+        .await
+        .unwrap();
+    let world = ensure_world(
+        &pool,
+        &format!("ws-{}", Uuid::new_v4()),
+        &WorldConfig::default(),
+    )
+    .await
+    .unwrap();
+    let clock = Arc::new(ManualClock::new(Utc::now() + TimeDelta::hours(25)));
+    let service = WorldService::new(pool.clone(), world, EconomyConfig::default())
+        .with_clock(clock.clone())
+        .with_manual_live();
+
+    let config = AppConfig {
+        app_env: "test".into(),
+        bind_addr: "127.0.0.1:0".parse().unwrap(),
+        database_url: url,
+        jwt_secret: SECRET.into(),
+        jwt_ttl: Duration::from_secs(3_600),
+        world_name: "ws".into(),
+        world: WorldConfig::default(),
+        economy: EconomyConfig::default(),
+        protection: ProtectionConfig::default(),
+        cors_origins: vec!["*".into()],
+        rate_limit_per_second: 1_000,
+        rate_limit_burst: 1_000,
+        log_json: false,
+    };
+    let app = tol_api::app(AppState::new(
+        pool.clone(),
+        Arc::new(config),
+        service.clone(),
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+
+    let attacker = add_player(&pool, &service, &clock).await;
+    let defender = add_player(&pool, &service, &clock).await;
+    for player in [&attacker, &defender] {
+        sqlx::query("UPDATE player_resources SET amount = 1000 WHERE player_id = $1")
+            .bind(player.id.as_uuid())
+            .execute(&pool)
+            .await
+            .ok();
+    }
+    service.economy_snapshot(attacker.id).await.unwrap();
+    service.economy_snapshot(defender.id).await.unwrap();
+    sqlx::query("UPDATE player_resources SET amount = 1000 WHERE player_id = ANY($1)")
+        .bind([attacker.id.as_uuid(), defender.id.as_uuid()].as_slice())
+        .execute(&pool)
+        .await
+        .unwrap();
+    service.declare_war(attacker.id, defender.id).await.unwrap();
+    service
+        .recruit(defender.id, Some("Guard".into()), Troops::new(8, 0, 0))
+        .await
+        .unwrap();
+    let marching = service
+        .recruit(attacker.id, None, Troops::new(0, 0, 6))
+        .await
+        .unwrap()
+        .army;
+    clock.advance(TimeDelta::seconds(11));
+    let order = service
+        .move_army(attacker.id, marching.id, defender.center)
+        .await
+        .unwrap();
+
+    // 1. Authentication is required.
+    assert!(connect(addr, None).await.is_err(), "no token, no socket");
+    assert!(
+        connect(addr, Some("not-a-token")).await.is_err(),
+        "a bad token is refused"
+    );
+
+    // 2. Two clients connect at once and wait for a match.
+    let mut a = connect(addr, Some(&attacker.token))
+        .await
+        .expect("attacker connects");
+    let mut b = connect(addr, Some(&defender.token))
+        .await
+        .expect("defender connects");
+    assert!(matches!(next(&mut a).await, LiveServerMessage::Waiting));
+    assert!(matches!(next(&mut b).await, LiveServerMessage::Waiting));
+
+    // 3. The clash opens at once for both of them.
+    let arrival = order.arrives_at.unwrap();
+    clock.advance(arrival - clock.now() + TimeDelta::seconds(1));
+    service.resolve_due_arrivals().await.unwrap();
+    let battle_id = match next(&mut a).await {
+        LiveServerMessage::Battle {
+            battle_id,
+            side,
+            snapshot,
+        } => {
+            assert_eq!(side, tol_core::realtime::Side::Attacker);
+            assert!(snapshot.is_some());
+            battle_id
+        }
+        other => panic!("expected a battle, got {other:?}"),
+    };
+    match next(&mut b).await {
+        LiveServerMessage::Battle {
+            battle_id: same,
+            side,
+            ..
+        } => {
+            assert_eq!(same, battle_id);
+            assert_eq!(side, tol_core::realtime::Side::Defender);
+        }
+        other => panic!("expected a battle, got {other:?}"),
+    }
+
+    // 4. Orders: garbage and out-of-turn input are refused, real orders accepted.
+    send(&mut a, "this is not json").await;
+    assert!(
+        matches!(next(&mut a).await, LiveServerMessage::Error { message } if message.contains("unreadable"))
+    );
+    send(&mut a, r#"{"squad":"dragon","action":{"type":"ability"}}"#).await;
+    assert!(
+        matches!(next(&mut a).await, LiveServerMessage::Error { .. }),
+        "unknown squad kinds are rejected"
+    );
+    let hold = r#"{"squad":"cavalry","action":{"type":"order","order":{"type":"hold"}}}"#;
+    for _ in 0..10 {
+        send(&mut a, hold).await;
+    }
+    send(&mut a, hold).await;
+    assert!(
+        matches!(next(&mut a).await, LiveServerMessage::Error { message } if message.contains("too quickly")),
+        "the eleventh order in one second is refused"
+    );
+    // A second later the limit has reset and a real order goes through.
+    service.advance_live(battle_id, 21).await.unwrap();
+    until_tick(&mut a, battle_id, 20).await;
+    until_tick(&mut b, battle_id, 20).await;
+    send(
+        &mut a,
+        r#"{"squad":"cavalry","action":{"type":"order","order":{"type":"retreat"}}}"#,
+    )
+    .await;
+    // A squad the player does not have is rejected by the engine, never applied.
+    send(&mut b, r#"{"squad":"archer","action":{"type":"ability"}}"#).await;
+
+    // 5. The server steps the simulation; both clients see every snapshot.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    service.advance_live(battle_id, 6).await.unwrap();
+    until_tick(&mut a, battle_id, 26).await;
+    until_tick(&mut b, battle_id, 26).await;
+    let applied: i64 = sqlx::query_scalar(
+        "SELECT jsonb_array_length(commands)::bigint FROM live_battles WHERE id = $1",
+    )
+    .bind(battle_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        applied >= 1,
+        "the accepted order is persisted in the command log"
+    );
+
+    // 6. The defender drops and comes back: the battle and its state are resent.
+    let tick_before = service.live_snapshot(battle_id).unwrap().tick;
+    drop(b);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut b = connect(addr, Some(&defender.token))
+        .await
+        .expect("reconnects");
+    assert!(matches!(next(&mut b).await, LiveServerMessage::Waiting));
+    match next(&mut b).await {
+        LiveServerMessage::Battle {
+            battle_id: id,
+            snapshot,
+            ..
+        } => {
+            assert_eq!(id, battle_id);
+            assert!(
+                snapshot.unwrap().tick >= tick_before,
+                "recovered the live state"
+            );
+        }
+        other => panic!("expected the battle again, got {other:?}"),
+    }
+
+    // 7. The fight ends, is applied once, and both clients are told.
+    let mut finished = false;
+    for _ in 0..80 {
+        if service.advance_live(battle_id, 50).await.unwrap() {
+            finished = true;
+            break;
+        }
+    }
+    assert!(finished);
+    let mut a_done = false;
+    let mut b_done = false;
+    for _ in 0..400 {
+        if a_done && b_done {
+            break;
+        }
+        if !a_done && matches!(next(&mut a).await, LiveServerMessage::Finished { .. }) {
+            a_done = true;
+        }
+        if !b_done && matches!(next(&mut b).await, LiveServerMessage::Finished { .. }) {
+            b_done = true;
+        }
+    }
+    assert!(
+        a_done && b_done,
+        "both clients receive the end of the battle"
+    );
+    let reports = service.battles(attacker.id, 5).await.unwrap();
+    assert_eq!(reports.len(), 1, "applied exactly once");
+    assert_eq!(reports[0].mode, "live");
+
+    // 8. After the fight, orders are refused rather than applied.
+    send(&mut a, hold).await;
+    assert!(
+        matches!(next(&mut a).await, LiveServerMessage::Error { message } if message.contains("not in a battle"))
+    );
+}

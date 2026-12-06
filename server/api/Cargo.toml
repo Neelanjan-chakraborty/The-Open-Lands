@@ -33,3 +33,7 @@ tol-core.workspace = true
 tol-model.workspace = true
 tol-protocol.workspace = true
 tol-world.workspace = true
+
+[dev-dependencies]
+tokio-tungstenite = "0.28"
+futures-util = "0.3"

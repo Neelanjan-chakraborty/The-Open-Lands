@@ -105,6 +105,10 @@ Balance lives in `MilitaryConfig` (`shared/game-config`) and can be overridden t
 - **Wars are 1-2 days** with a truce afterward so players can recover; alliances need an equal escrowed pledge agreed in chat and are hard to abuse.
 - Chat, leaderboards (territory, economy, combat with farming caps) and the chronicle tie the world's story together.
 
+### Allies, vassals and outposts
+
+Allies can lend their eyes (opt-in vision, never revealing enemy units unless they choose to) and their spears (an owner permits allied armies on their land to defend it, within a cap). Vassals pay a share of what they produce; overlords can ease or pause it. Kingdoms govern through policies the ruler sets and everyone then lives under. Outposts turn resource-rich frontier into income at the cost of upkeep, a limit, and exposure: they are the easiest land to lose and the hardest to leave undefended.
+
 ## Social systems
 
 Phase II and III:

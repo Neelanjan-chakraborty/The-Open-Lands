@@ -17,6 +17,7 @@ use tower_http::{
 use crate::{config::AppConfig, state::AppState};
 
 pub mod auth;
+pub mod completion;
 pub mod economy;
 pub mod health;
 pub mod live;
@@ -64,6 +65,7 @@ fn api_routes() -> Router<AppState> {
         .route("/player/resources", get(economy::resources))
         .route("/economy", get(economy::snapshot))
         .route("/economy/collect", post(economy::collect))
+        .route("/economy/claims/collect", post(economy::collect_claims))
         .route("/buildings", get(economy::buildings).post(economy::build))
         .route("/buildings/{id}", delete(economy::demolish))
         .route("/buildings/{id}/upgrade", post(economy::upgrade_building))
@@ -98,6 +100,35 @@ fn api_routes() -> Router<AppState> {
         .route("/alliances/{id}/dissolve", post(social::dissolve))
         .route("/alliances/{id}/break", post(social::break_alliance))
         .route("/leaderboards/{board}", get(social::leaderboard))
+        .route(
+            "/leaderboards/combat/history",
+            get(completion::combat_ranking),
+        )
+        .route("/combat/history", get(completion::my_history))
+        .route("/combat/stats", get(completion::my_stats))
+        .route("/kingdoms/{id}/combat", get(completion::kingdom_history))
+        .route("/wars/{id}/report", get(completion::war_report))
+        .route("/vision", get(completion::vision))
+        .route("/alliances/{id}/vision", post(completion::set_vision))
+        .route("/alliances/{id}/defence", post(completion::set_defence))
+        .route(
+            "/alliances/{id}/defence/request",
+            post(completion::request_defence),
+        )
+        .route("/vassalage/tribute", get(completion::tribute))
+        .route(
+            "/kingdoms/me/vassals/{id}/tribute",
+            post(completion::adjust_tribute),
+        )
+        .route(
+            "/kingdoms/me/vassals/{id}/release",
+            post(completion::release_vassal),
+        )
+        .route(
+            "/kingdoms/me/policies",
+            get(completion::policies).post(completion::set_policy),
+        )
+        .route("/kingdoms/me/policies/log", get(completion::policy_log))
         .route("/homeland", get(world_state::homeland))
         .route("/provinces", get(world_state::provinces))
         .route("/provinces/{q}/{r}", get(world_state::province))

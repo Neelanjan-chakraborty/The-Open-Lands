@@ -11,4 +11,5 @@ chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
+tol-core.workspace = true
 tol-model.workspace = true

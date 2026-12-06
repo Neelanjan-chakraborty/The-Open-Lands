@@ -533,7 +533,7 @@ impl WorldService {
         arriving_wins: bool,
         homeland_tile: bool,
         at: DateTime<Utc>,
-    ) -> Result<bool, ConquestError> {
+    ) -> Result<(bool, Option<Uuid>), ConquestError> {
         let config = &self.economy().territory;
         let center = province::province_of(dest);
         let siege = sqlx::query_as::<_, SiegeRow>(siege_select!(
@@ -552,7 +552,7 @@ impl WorldService {
         .await?;
 
         let Some(siege) = siege else {
-            return Ok(!homeland_tile);
+            return Ok((!homeland_tile, None));
         };
         let besieger_arrived = siege.attacker_player_id == arriving;
         let besieger_won = if besieger_arrived {
@@ -686,7 +686,7 @@ impl WorldService {
             .execute(&mut **tx)
             .await?;
         }
-        Ok(plunder)
+        Ok((plunder, Some(siege.id)))
     }
 
     /// Complete every occupation whose time has come. Idempotent and safe to
@@ -902,7 +902,8 @@ impl WorldService {
             .await?;
             for (item, cost) in pending {
                 let cost: ResourceCost = serde_json::from_value(cost).unwrap_or_default();
-                self.credit(tx, defender, &cost).await?;
+                self.refund(tx, defender, &cost, "construction cancelled by conquest")
+                    .await?;
                 sqlx::query(
                     "UPDATE construction_queue SET status = 'cancelled', finished_at = $2 \
                      WHERE id = $1 AND status = 'pending'",
@@ -1045,6 +1046,60 @@ impl WorldService {
             .bind(value)
             .execute(&mut **tx)
             .await?;
+        }
+        Ok(())
+    }
+
+    /// Return resources that are legitimately owed to a player. Whatever does
+    /// not fit in storage is parked in `resource_claims` instead of being lost;
+    /// the player collects it when there is room.
+    pub(crate) async fn refund(
+        &self,
+        tx: &mut Transaction<'static, Postgres>,
+        player: Uuid,
+        amount: &ResourceCost,
+        reason: &str,
+    ) -> Result<(), sqlx::Error> {
+        for kind in ResourceKind::ALL {
+            let value = amount.get(kind);
+            if value <= 0 {
+                continue;
+            }
+            let row: Option<(i64, i64)> = sqlx::query_as(
+                "SELECT amount, capacity FROM player_resources \
+                 WHERE player_id = $1 AND resource = $2 FOR UPDATE",
+            )
+            .bind(player)
+            .bind(kind.code())
+            .fetch_optional(&mut **tx)
+            .await?;
+            let (have, capacity) = row.unwrap_or((0, 0));
+            let stored = value.min((capacity - have).max(0));
+            if stored > 0 {
+                sqlx::query(
+                    "UPDATE player_resources SET amount = amount + $3 \
+                     WHERE player_id = $1 AND resource = $2",
+                )
+                .bind(player)
+                .bind(kind.code())
+                .bind(stored)
+                .execute(&mut **tx)
+                .await?;
+            }
+            if value > stored {
+                sqlx::query(
+                    "INSERT INTO resource_claims (world_id, player_id, resource, amount, reason, \
+                     created_at) VALUES ($1, $2, $3, $4, $5, $6)",
+                )
+                .bind(self.record().id)
+                .bind(player)
+                .bind(kind.code())
+                .bind(value - stored)
+                .bind(reason)
+                .bind(self.now())
+                .execute(&mut **tx)
+                .await?;
+            }
         }
         Ok(())
     }

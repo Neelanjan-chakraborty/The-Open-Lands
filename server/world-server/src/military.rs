@@ -689,7 +689,7 @@ impl WorldService {
             return Ok(true);
         }
 
-        let defenders = sqlx::query_as::<_, ArmyRow>(army_select!(
+        let mut defenders = sqlx::query_as::<_, ArmyRow>(army_select!(
             "WHERE world_id = $1 AND q = $2 AND r = $3 AND status = 'idle' AND player_id = $4 \
              ORDER BY id FOR UPDATE"
         ))
@@ -702,6 +702,22 @@ impl WorldService {
         .into_iter()
         .map(ArmyRow::into_army)
         .collect::<Result<Vec<_>, _>>()?;
+        if on_own_land {
+            let ally_ids = self
+                .allied_defenders(&mut tx, defender, dest, arrives_at)
+                .await?;
+            if !ally_ids.is_empty() {
+                let allies =
+                    sqlx::query_as::<_, ArmyRow>(army_select!("WHERE id = ANY($1) ORDER BY id"))
+                        .bind(&ally_ids)
+                        .fetch_all(&mut *tx)
+                        .await?
+                        .into_iter()
+                        .map(ArmyRow::into_army)
+                        .collect::<Result<Vec<_>, _>>()?;
+                defenders.extend(allies);
+            }
+        }
         let defender_troops = defenders
             .iter()
             .fold(Troops::default(), |total, army| total.plus(&army.troops));
@@ -722,6 +738,26 @@ impl WorldService {
             config.settlement_fortification_percent
                 + config.fortification_per_level_percent * i64::from((level - 1).max(0))
         });
+        let mut militia = militia;
+        let mut fortification_percent = fortification_percent;
+        if on_own_land && let Some(id) = tile_id {
+            let post: Option<(i32, String)> = sqlx::query_as(
+                "SELECT level, condition FROM buildings WHERE tile_id = $1 AND kind = $2",
+            )
+            .bind(id)
+            .bind(tol_model::BuildingKind::Outpost.code())
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some((level, condition)) = post
+                && condition == "intact"
+                && let Some(def) = self
+                    .economy()
+                    .building_level(tol_model::BuildingKind::Outpost, level)
+            {
+                fortification_percent += def.fortification_percent;
+                militia = militia.plus(&Troops::new(def.militia, 0, 0));
+            }
+        }
         let terrain_defense_percent =
             TerrainType::from_code(terrain).map_or(0, combat::terrain_defense_percent);
 
@@ -812,12 +848,22 @@ impl WorldService {
             }
         }
         let mut pool = sim.defender_survivors;
+        let mut by_player: Vec<(Uuid, Troops, Troops)> = Vec::new();
         for defending in &defenders {
             let mut remaining = Troops::default();
             for kind in UnitKind::ALL {
                 let keep = defending.troops.get(kind).min(pool.get(kind));
                 pool.set(kind, pool.get(kind) - keep);
                 remaining.set(kind, keep);
+            }
+            let owner = defending.player_id.as_uuid();
+            let lost = defending.troops.minus(&remaining);
+            match by_player.iter_mut().find(|(id, ..)| *id == owner) {
+                Some((_, entered, lost_total)) => {
+                    *entered = entered.plus(&defending.troops);
+                    *lost_total = lost_total.plus(&lost);
+                }
+                None => by_player.push((owner, defending.troops, lost)),
             }
             if remaining.is_empty() {
                 sqlx::query("DELETE FROM armies WHERE id = $1")
@@ -866,7 +912,7 @@ impl WorldService {
         }
 
         let homeland_tile = on_own_land && tile_class == "homeland";
-        let plunder_allowed = self
+        let (plunder_allowed, siege_id) = self
             .apply_battle_to_siege(
                 &mut tx,
                 attacker,
@@ -937,6 +983,76 @@ impl WorldService {
         .bind(mode)
         .execute(&mut *tx)
         .await?;
+
+        let war_id = self
+            .war_between(&mut tx, attacker, defender, arrives_at)
+            .await?;
+        let attacker_kingdom = Self::kingdom_of(&mut tx, attacker).await?;
+        let mut rows: Vec<(Uuid, &str, bool, Troops, Troops, serde_json::Value)> = vec![(
+            attacker,
+            "attacker",
+            outcome.attacker_wins,
+            army.troops,
+            attacker_losses,
+            json!(plunder),
+        )];
+        for (player, entered, lost) in &by_player {
+            rows.push((
+                *player,
+                if *player == defender {
+                    "defender"
+                } else {
+                    "ally_defender"
+                },
+                !outcome.attacker_wins,
+                *entered,
+                *lost,
+                json!([0, 0, 0, 0]),
+            ));
+        }
+        if !by_player.iter().any(|(player, ..)| *player == defender) {
+            rows.push((
+                defender,
+                "defender",
+                !outcome.attacker_wins,
+                Troops::default(),
+                Troops::default(),
+                json!([0, 0, 0, 0]),
+            ));
+        }
+        for (player, role, won, entered, lost, gained) in rows {
+            let kingdom = if player == attacker {
+                attacker_kingdom
+            } else {
+                Self::kingdom_of(&mut tx, player).await?
+            };
+            let opponent = if player == attacker {
+                defender
+            } else {
+                attacker
+            };
+            sqlx::query(
+                "INSERT INTO battle_participants (battle_id, world_id, player_id, kingdom_id, role, \
+                 war_id, siege_id, homeland, won, troops_in, troops_lost, plunder, opponent_player_id, \
+                 occurred_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+            )
+            .bind(battle_id.as_uuid())
+            .bind(world.id)
+            .bind(player)
+            .bind(kingdom)
+            .bind(role)
+            .bind(war_id)
+            .bind(siege_id)
+            .bind(homeland_tile)
+            .bind(won)
+            .bind(json!(entered))
+            .bind(json!(lost))
+            .bind(gained)
+            .bind(opponent)
+            .bind(arrives_at)
+            .execute(&mut *tx)
+            .await?;
+        }
 
         let payload = json!({
             "battle_id": battle_id,

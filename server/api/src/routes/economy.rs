@@ -173,6 +173,7 @@ impl IntoDto for EconomySnapshot {
             queue: self.queue.into_iter().map(QueueItemDto::from).collect(),
             refuge_until: self.refuge_until,
             refuge_relocations: self.refuge_relocations,
+            held: amounts(self.held),
         }
     }
 }
@@ -207,4 +208,15 @@ pub async fn relocate(
         .relocate_settlement(user.player_id, AxialCoord::new(request.q, request.r))
         .await?;
     Ok(Json(snapshot.into_dto()))
+}
+
+pub async fn collect_claims(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<CollectResponse>, AppError> {
+    let outcome = state.world.collect_held(user.player_id).await?;
+    Ok(Json(CollectResponse {
+        gained: amounts(outcome.gained),
+        economy: outcome.snapshot.into_dto(),
+    }))
 }

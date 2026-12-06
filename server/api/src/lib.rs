@@ -20,6 +20,11 @@ use tol_world::{WorldService, ensure_world};
 
 pub use crate::{config::AppConfig, state::AppState};
 
+/// Build the HTTP/WebSocket application (also used by integration tests).
+pub fn app(state: AppState) -> axum::Router {
+    routes::router(state)
+}
+
 pub async fn run() -> anyhow::Result<()> {
     let config = Arc::new(AppConfig::from_env().context("invalid API configuration")?);
     telemetry::init(config.log_json);

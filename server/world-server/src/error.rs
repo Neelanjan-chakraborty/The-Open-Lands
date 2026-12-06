@@ -51,6 +51,8 @@ pub enum TerritoryError {
     InsufficientGold,
     #[error("that province is occupied by an enemy")]
     UnderOccupation,
+    #[error("your kingdom's policy restricts expansion to governors")]
+    PolicyForbids,
 }
 
 /// Gameplay rejections from the economy and construction commands.
@@ -74,6 +76,14 @@ pub enum EconomyError {
     HomelandFixed,
     #[error("relocation is only available once, during refuge")]
     RelocationUnavailable,
+    #[error("outposts can only be built on frontier land, never a homeland")]
+    OutpostNeedsFrontier,
+    #[error("outposts need resource-bearing land")]
+    OutpostNoResource,
+    #[error("outposts must be built further from your capital")]
+    OutpostTooClose,
+    #[error("you have reached your outpost limit")]
+    OutpostLimit,
     #[error("that building has construction in progress")]
     BuildingBusy,
     #[error("that upgrade is already queued")]
@@ -247,6 +257,10 @@ pub enum KingdomError {
     ProvinceNotFound,
     #[error("the kingdom has collapsed")]
     Collapsed,
+    #[error("your kingdom's policy does not allow that")]
+    PolicyForbids,
+    #[error("policy rejected: {0}")]
+    PolicyInvalid(&'static str),
     #[error("corrupt political state: {0}")]
     Corrupt(&'static str),
 }
@@ -304,4 +318,21 @@ pub enum SocialError {
     AlreadyReported,
     #[error("corrupt social state: {0}")]
     Corrupt(&'static str),
+}
+
+/// Rejections from vision sharing and joint defence.
+#[derive(Debug, Error)]
+pub enum AllyError {
+    #[error("database error: {0}")]
+    Database(#[from] sqlx::Error),
+    #[error("alliance not found or no longer active")]
+    AllianceNotFound,
+    #[error("you are not a party to that alliance")]
+    NotAllianceParty,
+    #[error("you do not own that tile")]
+    TileNotOwned,
+    #[error("you have no settlement")]
+    NoSettlement,
+    #[error("view radius must be between 1 and 12")]
+    BadRadius,
 }

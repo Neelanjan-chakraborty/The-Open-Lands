@@ -99,6 +99,8 @@ pub struct EconomySnapshotResponse {
     pub refuge_until: Option<DateTime<Utc>>,
     /// Cart relocations still available (0 or 1).
     pub refuge_relocations: i32,
+    /// Refunds waiting for storage room; collect them with `POST /economy/claims/collect`.
+    pub held: ResourceAmountsDto,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

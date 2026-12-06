@@ -127,6 +127,8 @@ pub struct OwnedBuilding {
     pub level: i32,
     /// Output in percent: 100 intact, lower while damaged by conquest.
     pub output_percent: i64,
+    /// What an extractor pulls from the ground per hour at full output.
+    pub extract: Option<(ResourceKind, i64)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,6 +157,7 @@ pub fn derive(
     let mut storage = config.base_storage_capacity + level.map_or(0, |def| def.storage_bonus);
     let mut population_cap = level.map_or(0, |def| def.population_base);
     let mut population_used = 0_i64;
+    let mut gold_upkeep = 0_i64;
 
     for building in buildings {
         let Some(def) = config.building_level(building.kind, building.level) else {
@@ -166,6 +169,10 @@ pub fn derive(
         if let Some((resource, rate)) = def.produces {
             gross[resource.index()] += rate * building.output_percent.clamp(0, 100) / 100;
         }
+        if let Some((resource, rate)) = building.extract {
+            gross[resource.index()] += rate * building.output_percent.clamp(0, 100) / 100;
+        }
+        gold_upkeep += def.upkeep_gold;
     }
 
     let happiness = happiness(
@@ -177,6 +184,7 @@ pub fn derive(
     let mut rates = gross
         .map(|rate| rate * multiplier_percent / 100 * (100 + bonus_percent.clamp(-90, 500)) / 100);
     rates[ResourceKind::Food.index()] -= food_upkeep.max(0);
+    rates[ResourceKind::Gold.index()] -= gold_upkeep;
 
     Derived {
         rates,
@@ -458,6 +466,7 @@ mod tests {
             kind,
             level,
             output_percent: 100,
+            extract: None,
         }
     }
 
@@ -555,6 +564,7 @@ mod tests {
                 kind: BuildingKind::Farm,
                 level: 1,
                 output_percent,
+                extract: None,
             }]
         };
         let healthy = derive(&config, 1, &farm(100), 0, 0).rates[0];

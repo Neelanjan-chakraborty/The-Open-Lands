@@ -47,6 +47,8 @@ pub struct EconomySnapshot {
     /// Set while a fallen capital's comeback bonuses are active.
     pub refuge_until: Option<DateTime<Utc>>,
     pub refuge_relocations: i32,
+    /// Refunds waiting for storage room (see `resource_claims`).
+    pub held: ResourceCost,
 }
 
 #[derive(Debug, Clone)]
@@ -68,6 +70,9 @@ pub struct CollectOutcome {
     pub snapshot: EconomySnapshot,
 }
 
+/// (id, terrain, owner, class, resource) of a tile a building is placed on.
+type BuildTile = (i64, i16, Option<Uuid>, String, Option<i16>);
+
 pub(crate) struct Settled {
     pub(crate) transaction: Transaction<'static, Postgres>,
     pub(crate) now: DateTime<Utc>,
@@ -81,8 +86,7 @@ pub(crate) struct Settled {
     pub(crate) upkeep: i64,
     pub(crate) refuge_until: Option<DateTime<Utc>>,
     pub(crate) refuge_relocations: i32,
-    /// Output of damaged buildings in percent.
-    pub(crate) damaged_output_percent: i64,
+    pub(crate) config: std::sync::Arc<EconomyConfig>,
     /// Production lost while a homeland occupation is in force.
     pub(crate) occupation_penalty: i64,
 }
@@ -95,11 +99,7 @@ impl Settled {
     pub(crate) fn owned(&self) -> Vec<OwnedBuilding> {
         self.buildings
             .iter()
-            .map(|building| OwnedBuilding {
-                kind: building.kind,
-                level: building.level,
-                output_percent: output_percent(self.damaged_output_percent, building),
-            })
+            .map(|building| owned_of(&self.config, building))
             .collect()
     }
 
@@ -120,6 +120,97 @@ impl WorldService {
         let snapshot = self.snapshot_in(&mut settled, player_id).await?;
         settled.transaction.commit().await?;
         Ok(snapshot)
+    }
+
+    async fn held_in(
+        &self,
+        tx: &mut Transaction<'static, Postgres>,
+        player_id: PlayerId,
+    ) -> Result<ResourceCost, EconomyError> {
+        let rows: Vec<(i16, i64)> = sqlx::query_as(
+            "SELECT resource, sum(amount)::bigint FROM resource_claims WHERE player_id = $1 \
+             GROUP BY resource",
+        )
+        .bind(player_id.as_uuid())
+        .fetch_all(&mut **tx)
+        .await?;
+        let mut held = ResourceCost::default();
+        for (resource, amount) in rows {
+            match ResourceKind::from_code(resource) {
+                Some(ResourceKind::Food) => held.food = amount,
+                Some(ResourceKind::Wood) => held.wood = amount,
+                Some(ResourceKind::Stone) => held.stone = amount,
+                Some(ResourceKind::Gold) => held.gold = amount,
+                None => {}
+            }
+        }
+        Ok(held)
+    }
+
+    /// Move refunds that were waiting for storage room into the stockpile, as
+    /// far as there is room. Safe to call repeatedly or concurrently: claims
+    /// are consumed under the player's resource lock, so none is paid twice.
+    pub async fn collect_held(&self, player_id: PlayerId) -> Result<CollectOutcome, EconomyError> {
+        let mut settled = self.begin_settled(player_id).await?;
+        let claims: Vec<(i64, i16, i64)> = sqlx::query_as(
+            "SELECT id, resource, amount FROM resource_claims WHERE player_id = $1 \
+             ORDER BY id FOR UPDATE",
+        )
+        .bind(player_id.as_uuid())
+        .fetch_all(&mut *settled.transaction)
+        .await?;
+        let mut moved = [0_i64; RESOURCE_COUNT];
+        for (id, resource, amount) in claims {
+            let Some(kind) = ResourceKind::from_code(resource) else {
+                continue;
+            };
+            let stock = &mut settled.stocks[kind.index()];
+            let take = amount.min((stock.capacity - stock.amount).max(0));
+            if take == 0 {
+                continue;
+            }
+            sqlx::query(
+                "UPDATE player_resources SET amount = amount + $3 \
+                 WHERE player_id = $1 AND resource = $2",
+            )
+            .bind(player_id.as_uuid())
+            .bind(kind.code())
+            .bind(take)
+            .execute(&mut *settled.transaction)
+            .await?;
+            stock.amount += take;
+            moved[kind.index()] += take;
+            if take == amount {
+                sqlx::query("DELETE FROM resource_claims WHERE id = $1")
+                    .bind(id)
+                    .execute(&mut *settled.transaction)
+                    .await?;
+            } else {
+                sqlx::query("UPDATE resource_claims SET amount = amount - $2 WHERE id = $1")
+                    .bind(id)
+                    .bind(take)
+                    .execute(&mut *settled.transaction)
+                    .await?;
+            }
+        }
+        let gained = ResourceCost {
+            food: moved[ResourceKind::Food.index()],
+            wood: moved[ResourceKind::Wood.index()],
+            stone: moved[ResourceKind::Stone.index()],
+            gold: moved[ResourceKind::Gold.index()],
+        };
+        if moved.iter().any(|value| *value > 0) {
+            self.event(
+                &mut settled.transaction,
+                player_id,
+                "economy.claims_collected",
+                json!({ "moved": gained }),
+            )
+            .await?;
+        }
+        let snapshot = self.snapshot_in(&mut settled, player_id).await?;
+        settled.transaction.commit().await?;
+        Ok(CollectOutcome { gained, snapshot })
     }
 
     /// Explicit settle that audits any accrual it applied.
@@ -166,9 +257,9 @@ impl WorldService {
         let economy = self.economy();
         economy::check_queue(pending.len(), economy.max_queue_items)?;
 
-        let tile: Option<(i64, i16, Option<Uuid>)> = sqlx::query_as(
+        let tile: Option<BuildTile> = sqlx::query_as(
             r#"
-            SELECT id, terrain, owner_player_id
+            SELECT id, terrain, owner_player_id, tile_class, resource
             FROM world_tiles
             WHERE world_id = $1 AND q = $2 AND r = $3
             FOR UPDATE
@@ -179,9 +270,21 @@ impl WorldService {
         .bind(coord.r)
         .fetch_optional(&mut *settled.transaction)
         .await?;
-        let (tile_id, terrain, owner) = tile.ok_or(EconomyError::InvalidLocation)?;
+        let (tile_id, terrain, owner, tile_class, tile_resource) =
+            tile.ok_or(EconomyError::InvalidLocation)?;
         if owner != Some(player_id.as_uuid()) {
             return Err(EconomyError::TileNotOwned);
+        }
+        if kind == BuildingKind::Outpost {
+            self.check_outpost(
+                &mut settled,
+                player_id,
+                &pending,
+                coord,
+                &tile_class,
+                tile_resource,
+            )
+            .await?;
         }
         let terrain = TerrainType::from_code(terrain).ok_or(EconomyError::InvalidLocation)?;
         if !terrain.is_claimable() {
@@ -264,6 +367,66 @@ impl WorldService {
             completes_at,
         };
         self.finish(settled, player_id, item).await
+    }
+
+    /// Outposts are frontier extractors with real limits: they must sit on
+    /// resource-bearing frontier land away from the capital, are capped per
+    /// player (and per member by kingdom policy), and cost gold every hour.
+    async fn check_outpost(
+        &self,
+        settled: &mut Settled,
+        player_id: PlayerId,
+        pending: &[(QueueItem, ResourceCost)],
+        coord: AxialCoord,
+        tile_class: &str,
+        tile_resource: Option<i16>,
+    ) -> Result<(), EconomyError> {
+        let config = &self.economy().territory;
+        if tile_class != "frontier" {
+            return Err(EconomyError::OutpostNeedsFrontier);
+        }
+        if tile_resource.is_none() {
+            return Err(EconomyError::OutpostNoResource);
+        }
+        let home: (i32, i32) = sqlx::query_as("SELECT q, r FROM world_tiles WHERE id = $1")
+            .bind(settled.settlement_tile_id)
+            .fetch_one(&mut *settled.transaction)
+            .await?;
+        if tol_core::hex::distance(coord, AxialCoord::new(home.0, home.1))
+            < config.outpost_min_distance
+        {
+            return Err(EconomyError::OutpostTooClose);
+        }
+        let built = settled
+            .buildings
+            .iter()
+            .filter(|building| building.kind == BuildingKind::Outpost)
+            .count();
+        let queued = pending
+            .iter()
+            .filter(|(item, _)| {
+                item.building_kind == Some(BuildingKind::Outpost) && item.kind == QueueKind::Build
+            })
+            .count();
+        let mut limit = config.max_outposts_per_player;
+        if let Some(kingdom) =
+            Self::kingdom_of(&mut settled.transaction, player_id.as_uuid()).await?
+        {
+            let allowed = self
+                .active_policy(
+                    &mut settled.transaction,
+                    kingdom,
+                    tol_core::policy::OUTPOSTS_PER_MEMBER,
+                )
+                .await?
+                .as_i64()
+                .unwrap_or(limit);
+            limit = limit.min(allowed);
+        }
+        if i64::try_from(built + queued).unwrap_or(i64::MAX) >= limit {
+            return Err(EconomyError::OutpostLimit);
+        }
+        Ok(())
     }
 
     pub async fn queue_upgrade_building(
@@ -733,7 +896,6 @@ impl WorldService {
                 .bind(player_id.as_uuid())
                 .fetch_one(&mut *transaction)
                 .await?;
-        let damaged_output_percent = economy.territory.damaged_output_percent;
         let (occupied,): (bool,) = sqlx::query_as(
             "SELECT EXISTS (SELECT 1 FROM sieges WHERE defender_player_id = $1 \
              AND target_kind = 'homeland' AND status = 'occupied')",
@@ -770,11 +932,7 @@ impl WorldService {
             let item = row.into_item()?;
             let owned: Vec<OwnedBuilding> = buildings
                 .iter()
-                .map(|building| OwnedBuilding {
-                    kind: building.kind,
-                    level: building.level,
-                    output_percent: output_percent(damaged_output_percent, building),
-                })
+                .map(|building| owned_of(economy, building))
                 .collect();
             advance_refuge(
                 economy,
@@ -797,7 +955,12 @@ impl WorldService {
                         .coord
                         .ok_or(EconomyError::Corrupt("build item without tile"))?;
                     let building_id = BuildingId::new();
-                    let (tile_id, created_at): (i64, DateTime<Utc>) = sqlx::query_as(
+                    let (tile_id, created_at, tile_resource, richness): (
+                        i64,
+                        DateTime<Utc>,
+                        Option<i16>,
+                        i16,
+                    ) = sqlx::query_as(
                         r#"
                         WITH tile AS (
                             SELECT id FROM world_tiles
@@ -809,7 +972,9 @@ impl WorldService {
                         SELECT $1, $2, $5, $6, tile.id, $7, $8, $5,
                                (SELECT civilization FROM players WHERE id = $5)
                         FROM tile
-                        RETURNING tile_id, created_at
+                        RETURNING tile_id, created_at,
+                            (SELECT resource FROM world_tiles WHERE id = tile_id),
+                            (SELECT richness FROM world_tiles WHERE id = tile_id)
                         "#,
                     )
                     .bind(building_id.as_uuid())
@@ -822,6 +987,8 @@ impl WorldService {
                     .bind(item.target_level)
                     .fetch_one(&mut *transaction)
                     .await?;
+                    let tile_resource = tile_resource.and_then(ResourceKind::from_code);
+                    let richness = u8::try_from(richness).unwrap_or(0);
                     buildings.push(Building {
                         id: building_id,
                         player_id,
@@ -836,6 +1003,8 @@ impl WorldService {
                         damaged: false,
                         captured_from: None,
                         captured_at: None,
+                        tile_resource,
+                        richness,
                     });
                 }
                 QueueKind::UpgradeBuilding => {
@@ -894,14 +1063,7 @@ impl WorldService {
 
         let owned: Vec<OwnedBuilding> = buildings
             .iter()
-            .map(|building| OwnedBuilding {
-                kind: building.kind,
-                level: building.level,
-                output_percent: output_percent(
-                    self.economy().territory.damaged_output_percent,
-                    building,
-                ),
-            })
+            .map(|building| owned_of(economy, building))
             .collect();
         let military = &economy.military;
         let interval = TimeDelta::seconds(military.desertion_interval_seconds);
@@ -943,6 +1105,16 @@ impl WorldService {
             }
         }
 
+        let tribute = self
+            .apply_tribute(
+                &mut transaction,
+                player_id.as_uuid(),
+                &before,
+                &mut stocks,
+                now,
+            )
+            .await?;
+
         persist_stocks(&mut transaction, player_id, &stocks).await?;
         sqlx::query(
             "UPDATE player_resources SET starving_since = $2 \
@@ -958,6 +1130,23 @@ impl WorldService {
         for (index, value) in gained.iter_mut().enumerate() {
             *value = (stocks[index].amount - before[index]).max(0);
         }
+        let _ = tribute;
+        if self
+            .deliver_tribute(&mut transaction, player_id.as_uuid())
+            .await?
+        {
+            let rows: Vec<(i16, i64)> = sqlx::query_as(
+                "SELECT resource, amount FROM player_resources WHERE player_id = $1",
+            )
+            .bind(player_id.as_uuid())
+            .fetch_all(&mut *transaction)
+            .await?;
+            for (resource, amount) in rows {
+                if let Some(kind) = ResourceKind::from_code(resource) {
+                    stocks[kind.index()].amount = amount;
+                }
+            }
+        }
 
         Ok(Settled {
             transaction,
@@ -971,7 +1160,7 @@ impl WorldService {
             upkeep,
             refuge_until,
             refuge_relocations,
-            damaged_output_percent,
+            config: self.economy_arc(),
             occupation_penalty,
         })
     }
@@ -1217,6 +1406,7 @@ impl WorldService {
             } else {
                 0
             },
+            held: self.held_in(&mut settled.transaction, player_id).await?,
         })
     }
 
@@ -1232,11 +1422,28 @@ impl WorldService {
     }
 }
 
-fn output_percent(damaged_output_percent: i64, building: &Building) -> i64 {
-    if building.damaged {
-        damaged_output_percent
-    } else {
-        100
+fn owned_of(config: &EconomyConfig, building: &Building) -> OwnedBuilding {
+    let extract = match (building.kind, building.tile_resource) {
+        (BuildingKind::Outpost, Some(resource)) => config
+            .building_level(building.kind, building.level)
+            .map(|def| {
+                (
+                    resource,
+                    def.extract_per_richness * i64::from(building.richness),
+                )
+            })
+            .filter(|(_, rate)| *rate > 0),
+        _ => None,
+    };
+    OwnedBuilding {
+        kind: building.kind,
+        level: building.level,
+        output_percent: if building.damaged {
+            config.territory.damaged_output_percent
+        } else {
+            100
+        },
+        extract,
     }
 }
 
@@ -1353,7 +1560,7 @@ async fn load_buildings(
     let rows = sqlx::query_as::<_, BuildingRow>(
         r#"
         SELECT b.id, b.tile_id, t.q, t.r, b.kind, b.level, b.created_at, b.builder_player_id,
-               b.culture, b.condition, b.captured_from, b.captured_at
+               b.culture, b.condition, b.captured_from, b.captured_at, t.resource AS tile_resource, t.richness
         FROM buildings b
         JOIN world_tiles t ON t.id = b.tile_id
         WHERE b.player_id = $1
@@ -1380,6 +1587,8 @@ async fn load_buildings(
                 damaged: row.condition == "damaged",
                 captured_from: row.captured_from.map(PlayerId::from_uuid),
                 captured_at: row.captured_at,
+                tile_resource: row.tile_resource.and_then(ResourceKind::from_code),
+                richness: u8::try_from(row.richness).unwrap_or(0),
             })
         })
         .collect()
@@ -1429,6 +1638,8 @@ struct BuildingRow {
     condition: String,
     captured_from: Option<Uuid>,
     captured_at: Option<DateTime<Utc>>,
+    tile_resource: Option<i16>,
+    richness: i16,
 }
 
 #[derive(Debug, FromRow)]

@@ -51,6 +51,10 @@ impl WorldService {
         self.clock.now()
     }
 
+    pub(crate) fn economy_arc(&self) -> Arc<EconomyConfig> {
+        Arc::clone(&self.economy)
+    }
+
     #[must_use]
     pub fn economy(&self) -> &EconomyConfig {
         &self.economy
@@ -478,6 +482,17 @@ impl WorldService {
                 EconomyError::Database(error) => TerritoryError::Database(error),
                 other => TerritoryError::Database(sqlx::Error::Protocol(other.to_string())),
             })?;
+        if let Some((kingdom, role)) =
+            Self::role_in_kingdom(&mut transaction, player_id.as_uuid()).await?
+            && role == "member"
+            && self
+                .active_policy(&mut transaction, kingdom, tol_core::policy::EXPANSION)
+                .await?
+                .as_str()
+                == Some("governors")
+        {
+            return Err(TerritoryError::PolicyForbids);
+        }
         let rows: Vec<(i32, i32)> = sqlx::query_as(
             r#"
             SELECT t.q, t.r

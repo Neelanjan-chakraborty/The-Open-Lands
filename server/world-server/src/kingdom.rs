@@ -208,8 +208,17 @@ impl WorldService {
             }
         }
         let (declarer_kingdom, is_leader) = Self::leader_of(&mut tx, declarer).await?;
-        if !is_leader {
-            return Err(KingdomError::NotRuler);
+        if !is_leader
+            && !self
+                .delegated(
+                    &mut tx,
+                    declarer,
+                    tol_core::policy::WAR_DECLARATION,
+                    "ruler_and_governors",
+                )
+                .await?
+        {
+            return Err(KingdomError::PolicyForbids);
         }
         let target_kingdom = Self::kingdom_of(&mut tx, target).await?;
         if declarer_kingdom.is_some() && declarer_kingdom == target_kingdom {
@@ -396,7 +405,8 @@ impl WorldService {
         Ok(sqlx::query_as::<_, WarRow>(war_select!(
             "WHERE world_id = $1 \
              AND (war_side_has(declarer_player_id, declarer_kingdom_id, $2) \
-               OR war_side_has(target_player_id, target_kingdom_id, $2)) \
+               OR war_side_has(target_player_id, target_kingdom_id, $2) \
+               OR declarer_player_id = $2 OR target_player_id = $2) \
              ORDER BY declared_at DESC LIMIT 20"
         ))
         .bind(self.record().id)
@@ -583,7 +593,16 @@ impl WorldService {
         let mut tx = self.pool().begin().await?;
         let (kingdom, is_ruler) = Self::leader_of(&mut tx, ruler.as_uuid()).await?;
         let kingdom = kingdom.ok_or(KingdomError::NotInKingdom)?;
-        if !is_ruler {
+        if !is_ruler
+            && !self
+                .delegated(
+                    &mut tx,
+                    ruler.as_uuid(),
+                    tol_core::policy::INVITATIONS,
+                    "ruler_and_governors",
+                )
+                .await?
+        {
             return Err(KingdomError::NotRuler);
         }
         let exists: Option<(Uuid,)> =

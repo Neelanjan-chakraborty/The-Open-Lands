@@ -250,6 +250,19 @@ Audit events: `refuge.granted`, chronicle entries `alliance_formed`, `alliance_e
 
 Escrow is plain accounting on `player_resources` under the usual sorted row locks: the pledge is deducted when made and credited back (clamped to storage) when a pact or offer ends; a break credits the wronged side its own pledge plus the surviving half of the breaker's.
 
+### Completion tables (migration 0015)
+
+| Table | Notes |
+| --- | --- |
+| `resource_claims` | Refunds that did not fit in storage; consumed under the player's resource lock |
+| `vision_shares` | `(alliance, sharer) -> map|full`; deleted when the alliance ends |
+| `defence_grants` | `(alliance, owner) -> enabled`; deleted when the alliance ends |
+| `battle_participants` | One row per participant per battle (`attacker`, `defender`, `ally_defender`) with kingdom, war, siege and homeland snapshots, units in/lost and plunder; backfilled from `battles`; indexed by world/time, player, kingdom, war |
+| `vassalages.suspended`, `tribute_ledger` | Tribute records (`pending`, `delivered`, `missed`) with basis, rate and amount |
+| `kingdom_policies`, `kingdom_policy_log` | Active value, scheduled value and activation time per key; append-only change log |
+
+Outposts need no table: they are `buildings` rows of kind 6 (the extracted resource comes from the tile row). **Lock order** is unchanged; tribute and escrow never lock two players' resources in one transaction (tribute is debited in the vassal's settle and credited in the overlord's), so they cannot deadlock with battles.
+
 ## Read patterns
 
 - One chunk: lookup `world_chunks` existence, then select tiles by `(world_id, chunk_x, chunk_y)` ordered by `q, r`.

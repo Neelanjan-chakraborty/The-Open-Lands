@@ -777,8 +777,13 @@ impl WorldService {
         let tribute: ResourceCost = serde_json::from_value(proposal.tribute.clone())
             .map_err(|_| SocialError::Corrupt("unreadable tribute"))?;
         Self::lock_resources(tx, &[proposal.proposer_player_id]).await?;
-        self.credit(tx, proposal.proposer_player_id, &tribute)
-            .await?;
+        self.refund(
+            tx,
+            proposal.proposer_player_id,
+            &tribute,
+            "alliance offer returned",
+        )
+        .await?;
         sqlx::query("UPDATE alliance_proposals SET status = $2, resolved_at = $3 WHERE id = $1 AND status = 'pending'")
             .bind(proposal.id)
             .bind(status)
@@ -857,8 +862,20 @@ impl WorldService {
         Self::lock_resources(tx, &[alliance.a_player_id, alliance.b_player_id]).await?;
         match breaker {
             None => {
-                self.credit(tx, alliance.a_player_id, &tribute).await?;
-                self.credit(tx, alliance.b_player_id, &tribute).await?;
+                self.refund(
+                    tx,
+                    alliance.a_player_id,
+                    &tribute,
+                    "alliance escrow returned",
+                )
+                .await?;
+                self.refund(
+                    tx,
+                    alliance.b_player_id,
+                    &tribute,
+                    "alliance escrow returned",
+                )
+                .await?;
             }
             Some(breaker) => {
                 let other = if breaker == alliance.a_player_id {
@@ -867,8 +884,15 @@ impl WorldService {
                     alliance.a_player_id
                 };
                 let keep = 100 - config.alliance_break_burn_percent;
-                self.credit(tx, other, &tribute).await?;
-                self.credit(tx, other, &tribute.scaled(keep, 100)).await?;
+                self.refund(tx, other, &tribute, "alliance escrow returned")
+                    .await?;
+                self.refund(
+                    tx,
+                    other,
+                    &tribute.scaled(keep, 100),
+                    "share of a broken pact",
+                )
+                .await?;
                 sqlx::query("UPDATE players SET oathbreaker_until = $2 WHERE id = $1")
                     .bind(breaker)
                     .bind(now + TimeDelta::days(config.oathbreaker_days))
@@ -876,6 +900,22 @@ impl WorldService {
                     .await?;
             }
         }
+        sqlx::query("DELETE FROM vision_shares WHERE alliance_id = $1")
+            .bind(alliance.id)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query("DELETE FROM defence_grants WHERE alliance_id = $1")
+            .bind(alliance.id)
+            .execute(&mut **tx)
+            .await?;
+        self.recall_allied_armies(
+            tx,
+            [
+                (alliance.a_player_id, alliance.a_kingdom_id),
+                (alliance.b_player_id, alliance.b_kingdom_id),
+            ],
+        )
+        .await?;
         sqlx::query(
             "UPDATE alliances SET status = $2, ended_at = $3, broken_by = $4 \
              WHERE id = $1 AND status = 'active'",

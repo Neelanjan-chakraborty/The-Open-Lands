@@ -154,6 +154,18 @@ pub struct BuildingLevelDef {
     pub produces: Option<(ResourceKind, i64)>,
     pub storage_bonus: i64,
     pub housing: i64,
+    /// Gold per hour it costs to keep this building manned.
+    #[serde(default)]
+    pub upkeep_gold: i64,
+    /// Units per hour per point of tile richness (extractors only).
+    #[serde(default)]
+    pub extract_per_richness: i64,
+    /// Defensive bonus on its tile, in percent of defence.
+    #[serde(default)]
+    pub fortification_percent: i64,
+    /// Free defenders stationed with it.
+    #[serde(default)]
+    pub militia: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -220,6 +232,11 @@ pub struct MilitaryConfig {
     /// While food is gone, a share of every army deserts this often.
     pub desertion_interval_seconds: i64,
     pub desertion_percent: i64,
+    /// Allied armies may add at most this much army supply to one defence.
+    pub joint_defence_supply_cap: i64,
+    pub sight_settlement: i32,
+    pub sight_army: i32,
+    pub sight_tile: i32,
 }
 
 impl Default for MilitaryConfig {
@@ -276,6 +293,10 @@ impl Default for MilitaryConfig {
             siege_decay_seconds: 24 * 3_600,
             desertion_interval_seconds: 3_600,
             desertion_percent: 10,
+            joint_defence_supply_cap: 20,
+            sight_settlement: 5,
+            sight_army: 3,
+            sight_tile: 1,
         }
     }
 }
@@ -322,6 +343,10 @@ impl MilitaryConfig {
             || self.siege_decay_seconds < 0
             || self.desertion_interval_seconds <= 0
             || !(0..=100).contains(&self.desertion_percent)
+            || self.joint_defence_supply_cap < 0
+            || self.sight_settlement < 0
+            || self.sight_army < 0
+            || self.sight_tile < 0
             || self.base_supply_cap < 0
             || self.supply_per_settlement_level < 0
         {
@@ -433,6 +458,10 @@ pub struct TerritoryConfig {
     pub cession_max_percent: i64,
     pub cession_cooldown_hours: i64,
     pub max_tribute_percent: i64,
+    /// A policy change becomes active after this many hours.
+    pub policy_delay_hours: i64,
+    pub max_outposts_per_player: i64,
+    pub outpost_min_distance: i32,
 }
 
 impl Default for TerritoryConfig {
@@ -472,6 +501,9 @@ impl Default for TerritoryConfig {
             cession_max_percent: 34,
             cession_cooldown_hours: 24,
             max_tribute_percent: 30,
+            policy_delay_hours: 1,
+            max_outposts_per_player: 3,
+            outpost_min_distance: 2,
         }
     }
 }
@@ -505,6 +537,9 @@ impl TerritoryConfig {
             || percents.iter().any(|value| !(0..=100).contains(value))
             || self.war_extended_hours < self.war_hours
             || self.kingdom_max_members < self.kingdom_min_members
+            || self.policy_delay_hours < 0
+            || self.max_outposts_per_player < 0
+            || self.outpost_min_distance < 0
             || self.homeland_shield_hours < 0
             || self.homeland_pair_cooldown_hours < 0
         {
@@ -539,6 +574,8 @@ pub struct SocialConfig {
     pub combat_points_per_win: i64,
     /// Scoring wins against the same opponent are capped per day.
     pub combat_daily_pair_cap: i64,
+    /// A season is this many days, counted from the world's creation.
+    pub season_days: i64,
 }
 
 impl Default for SocialConfig {
@@ -561,6 +598,7 @@ impl Default for SocialConfig {
             leaderboard_window_days: 7,
             combat_points_per_win: 10,
             combat_daily_pair_cap: 3,
+            season_days: 90,
         }
     }
 }
@@ -579,6 +617,7 @@ impl SocialConfig {
             self.alliance_max_tribute_per_resource,
             self.leaderboard_window_days,
             self.combat_daily_pair_cap,
+            self.season_days,
         ];
         if positive.iter().any(|value| *value <= 0)
             || self.chat_max_len > 400
@@ -630,6 +669,10 @@ fn building_levels(
             produces: produces.map(|(kind, rate)| (kind, rate * level)),
             storage_bonus: storage_bonus * level,
             housing: housing * level,
+            upkeep_gold: 0,
+            extract_per_richness: 0,
+            fortification_percent: 0,
+            militia: 0,
         })
         .collect()
 }
@@ -698,6 +741,20 @@ impl Default for EconomyConfig {
             BuildingDef {
                 kind: BuildingKind::Storehouse,
                 levels: building_levels(cost(0, 80, 40, 0), 150, 1, None, 500, 0, 3),
+            },
+            BuildingDef {
+                kind: BuildingKind::Outpost,
+                levels: building_levels(cost(0, 100, 60, 40), 300, 1, None, 0, 0, 3)
+                    .into_iter()
+                    .zip(1_i64..)
+                    .map(|(mut level, step)| {
+                        level.upkeep_gold = 2 * step;
+                        level.extract_per_richness = 4 * step;
+                        level.fortification_percent = 25 * step;
+                        level.militia = i32::try_from(2 * step).unwrap_or(2);
+                        level
+                    })
+                    .collect(),
             },
         ];
         let settlement_levels = (1_i64..=5)
@@ -834,6 +891,10 @@ impl EconomyConfig {
                     || level.workers < 0
                     || level.storage_bonus < 0
                     || level.housing < 0
+                    || level.upkeep_gold < 0
+                    || level.extract_per_richness < 0
+                    || level.fortification_percent < 0
+                    || level.militia < 0
                     || costs.iter().any(|value| *value < 0)
                     || level.produces.is_some_and(|(_, rate)| rate <= 0)
                 {
