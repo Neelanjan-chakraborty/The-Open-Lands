@@ -312,3 +312,104 @@ impl OwnerCheck for tol_model::Army {
         self.player_id == player
     }
 }
+
+#[tokio::test]
+async fn kingdom_battle_records_are_for_members_and_allies_only() {
+    let Some(h) = harness().await else {
+        return;
+    };
+    let ruler = h.open_player().await;
+    let friend = h.open_player().await;
+    let stranger = h.open_player().await;
+    let k = h
+        .service
+        .create_kingdom(ruler.id, "Closed Book")
+        .await
+        .unwrap()
+        .id;
+
+    assert!(
+        h.service
+            .can_view_kingdom_record(ruler.id, k)
+            .await
+            .unwrap(),
+        "members see detail"
+    );
+    assert!(
+        !h.service
+            .can_view_kingdom_record(friend.id, k)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !h.service
+            .can_view_kingdom_record(stranger.id, k)
+            .await
+            .unwrap()
+    );
+
+    ally(&h, &ruler, &friend).await;
+    assert!(
+        h.service
+            .can_view_kingdom_record(friend.id, k)
+            .await
+            .unwrap(),
+        "an ally of a member sees detail"
+    );
+    assert!(
+        !h.service
+            .can_view_kingdom_record(stranger.id, k)
+            .await
+            .unwrap()
+    );
+
+    let summary = h.service.kingdom_combat_summary(k).await.unwrap();
+    assert_eq!(summary.battles, 0, "the public summary is always available");
+}
+
+#[tokio::test]
+async fn buildings_and_settlements_are_shared_only_at_full_level() {
+    let Some(h) = harness().await else {
+        return;
+    };
+    let a = h.open_player().await;
+    let b = h.open_player().await;
+    let pact = ally(&h, &a, &b).await;
+    h.set_amounts(b.id, 1_000, 1_000, 1_000, 1_000).await;
+    let tile = b.granted.iter().copied().find(|t| *t != b.center).unwrap();
+    h.service
+        .queue_build(b.id, tile, tol_model::BuildingKind::Farm)
+        .await
+        .unwrap();
+    h.clock.advance(chrono::TimeDelta::seconds(200));
+    h.service.economy_snapshot(b.id).await.unwrap();
+
+    let look = || h.service.vision(a.id, b.center, 6);
+    assert!(
+        look().await.unwrap().buildings.is_empty(),
+        "nothing shared yet"
+    );
+
+    h.service
+        .set_vision_share(b.id, pact, Some(VisionLevel::Map))
+        .await
+        .unwrap();
+    let map = look().await.unwrap();
+    assert!(!map.tiles.is_empty());
+    assert!(
+        map.buildings.is_empty() && map.settlements.is_empty(),
+        "map shares land, not interiors"
+    );
+
+    h.service
+        .set_vision_share(b.id, pact, Some(VisionLevel::Full))
+        .await
+        .unwrap();
+    let full = look().await.unwrap();
+    assert!(full.buildings.iter().any(|x| x.owner == b.id.as_uuid()));
+    assert_eq!(full.settlements.len(), 1);
+
+    h.service.set_vision_share(b.id, pact, None).await.unwrap();
+    let revoked = look().await.unwrap();
+    assert!(revoked.buildings.is_empty() && revoked.settlements.is_empty());
+}

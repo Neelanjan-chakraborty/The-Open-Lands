@@ -62,8 +62,30 @@ pub struct IntelEntry {
     pub shared_by: Option<Uuid>,
 }
 
+/// A partner's building, shared only at the `full` level.
+#[derive(Debug, Clone)]
+pub struct VisibleBuilding {
+    pub q: i32,
+    pub r: i32,
+    pub owner: Uuid,
+    pub kind: i16,
+    pub level: i32,
+}
+
+/// A partner's settlement, shared only at the `full` level.
+#[derive(Debug, Clone)]
+pub struct VisibleSettlement {
+    pub q: i32,
+    pub r: i32,
+    pub owner: Uuid,
+    pub name: String,
+    pub level: i32,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct VisionView {
+    pub buildings: Vec<VisibleBuilding>,
+    pub settlements: Vec<VisibleSettlement>,
     pub tiles: Vec<VisibleTile>,
     pub armies: Vec<VisibleArmy>,
     pub intel: Vec<IntelEntry>,
@@ -351,6 +373,57 @@ impl WorldService {
                     via,
                 });
             }
+        }
+
+        // Buildings and settlements: only from partners who share `full`.
+        let full_partners: Vec<Uuid> = partners
+            .iter()
+            .filter(|(_, level)| *level == VisionLevel::Full)
+            .map(|(partner, _)| *partner)
+            .collect();
+        if !full_partners.is_empty() {
+            let buildings: Vec<(i32, i32, Uuid, i16, i32)> = sqlx::query_as(
+                "SELECT t.q, t.r, b.player_id, b.kind, b.level FROM buildings b \
+                 JOIN world_tiles t ON t.id = b.tile_id \
+                 WHERE b.player_id = ANY($1) AND t.world_id = $2 \
+                   AND GREATEST(ABS(t.q - $3), ABS(t.r - $4), ABS((t.q - $3) + (t.r - $4))) <= $5 \
+                 ORDER BY t.q, t.r LIMIT 1500",
+            )
+            .bind(&full_partners)
+            .bind(self.record().id)
+            .bind(center.q)
+            .bind(center.r)
+            .bind(radius)
+            .fetch_all(&mut *tx)
+            .await?;
+            view.buildings = buildings
+                .into_iter()
+                .map(|(q, r, owner, kind, level)| VisibleBuilding {
+                    q,
+                    r,
+                    owner,
+                    kind,
+                    level,
+                })
+                .collect();
+            let settlements: Vec<(i32, i32, Uuid, String, i32)> = sqlx::query_as(
+                "SELECT t.q, t.r, s.player_id, s.name, s.level FROM settlements s \
+                 JOIN world_tiles t ON t.id = s.tile_id WHERE s.player_id = ANY($1) AND t.world_id = $2",
+            )
+            .bind(&full_partners)
+            .bind(self.record().id)
+            .fetch_all(&mut *tx)
+            .await?;
+            view.settlements = settlements
+                .into_iter()
+                .map(|(q, r, owner, name, level)| VisibleSettlement {
+                    q,
+                    r,
+                    owner,
+                    name,
+                    level,
+                })
+                .collect();
         }
 
         // Remembered intel: your own, plus what allies chose to share.

@@ -17,6 +17,7 @@ mod policy;
 mod record;
 mod service;
 mod social;
+mod spacetime;
 mod territory;
 mod tribute;
 mod vision;
@@ -37,9 +38,13 @@ pub use policy::{PolicyLogRow, PolicyView};
 pub use record::WorldRecord;
 pub use service::{ClaimOutcome, FoundSettlementOutcome, WorldService};
 pub use social::{AllianceProposalRow, AllianceRow, Board, ChatRow, ChatTarget, LeaderboardEntry};
+pub use spacetime::{SpacetimeConfig, SpacetimeSink, Transport};
 pub use territory::{HomelandView, ProvinceView, ReconcileReport, SiegeRow};
 pub use tribute::TributeRow;
-pub use vision::{IntelEntry, VisibleArmy, VisibleTile, VisionLevel, VisionView};
+pub use vision::{
+    IntelEntry, VisibleArmy, VisibleBuilding, VisibleSettlement, VisibleTile, VisionLevel,
+    VisionView,
+};
 
 use sqlx::PgPool;
 use tol_config::WorldConfig;

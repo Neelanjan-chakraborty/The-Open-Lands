@@ -449,7 +449,7 @@ Money owed to a player never disappears. When a refund (alliance escrow, a cance
 Allies can share what they see. Each ally decides for themselves, and sharing only exists while the alliance does (it ends with a break, a dissolve, or expiry).
 
 - `POST /alliances/{id}/vision` `{ "level": "map" | "full" | null }` sets what *you* share with that pact (`null` stops).
-- `GET /vision?q=&r=&radius=` (radius 1-12) returns only what the server decides you may see: tiles and armies inside your own sight (settlement 5, armies 3, owned tiles 1) plus your allies' sight. Each item says `via: "own"` or `"allied"`. A `map` share shows an ally's territory and *their own* armies, **never enemy units**; `full` also shares the enemy units the ally can currently see. Remembered scouting `intel` (yours and allies') is returned with its age. Nothing outside your permitted sight is transmitted.
+- `GET /vision?q=&r=&radius=` (radius 1-12) returns only what the server decides you may see: tiles and armies inside your own sight (settlement 5, armies 3, owned tiles 1) plus your allies' sight. Each item says `via: "own"` or `"allied"`. A `map` share shows an ally's territory and *their own* armies, **never enemy units**; `full` also shares the enemy units the ally can currently see, plus the ally's `buildings` (kind and level) and `settlements` (name, level). Remembered scouting `intel` (yours and allies') is returned with its age. Nothing outside your permitted sight is transmitted.
 - `POST /alliances/{id}/defence` `{ "enabled": true }`: you permit allied armies standing on *your* land to defend it (off by default).
 - `POST /alliances/{id}/defence/request` `{ "q", "r" }` asks your ally for help at a tile you own (a message in your direct chat).
 
@@ -488,7 +488,7 @@ Only the ruler changes policies. A change is logged immediately and becomes acti
 | `GET /leaderboards/combat/history?scope=player\|kingdom&period=day\|week\|month\|season\|all&limit=&offset=` | Paginated rankings with wins, losses, score, units deployed and lost. A season is 90 days from world creation |
 | `GET /combat/history?before=&limit=` | Your own battles, newest first (keyset pagination) |
 | `GET /combat/stats` | Lifetime totals, including homeland and siege battles |
-| `GET /kingdoms/{id}/combat?before=&limit=` | A kingdom's record, even after it collapsed |
+| `GET /kingdoms/{id}/combat?before=&limit=` | `{summary, detailed, entries}`. The summary (totals) is public; `entries` (opponents, wars, troops, plunder) only for the kingdom's members and players allied with any member (`detailed: true`). Works after the kingdom collapsed |
 | `GET /wars/{id}/report` | Per-participant totals for one war |
 
 Scoring caps wins against the same opponent at 3 per day. The 7-day `GET /leaderboards/combat` board is unchanged.

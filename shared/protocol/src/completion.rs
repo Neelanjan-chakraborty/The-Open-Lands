@@ -85,7 +85,30 @@ pub struct IntelDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VisibleBuildingDto {
+    pub q: i32,
+    pub r: i32,
+    pub owner_player_id: Uuid,
+    pub kind: i16,
+    pub level: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VisibleSettlementDto {
+    pub q: i32,
+    pub r: i32,
+    pub owner_player_id: Uuid,
+    pub name: String,
+    pub level: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VisionResponse {
+    /// Only from allies who share at the `full` level.
+    #[serde(default)]
+    pub buildings: Vec<VisibleBuildingDto>,
+    #[serde(default)]
+    pub settlements: Vec<VisibleSettlementDto>,
     pub tiles: Vec<VisibleTileDto>,
     pub armies: Vec<VisibleArmyDto>,
     pub intel: Vec<IntelDto>,
@@ -207,6 +230,15 @@ pub struct CombatHistoryEntryDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CombatHistoryResponse {
+    pub entries: Vec<CombatHistoryEntryDto>,
+}
+
+/// A kingdom's record: the summary is public, `entries` only for members and
+/// their allies (`detailed` says which one the caller received).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KingdomCombatResponse {
+    pub summary: CombatStatsResponse,
+    pub detailed: bool,
     pub entries: Vec<CombatHistoryEntryDto>,
 }
 

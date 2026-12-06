@@ -182,3 +182,15 @@
 
 **Consequences:** New policies and building variants are small additions; ownership, conquest and attribution rules apply to outposts for free.
 
+## ADR-025: SpacetimeDB is an optional outbox mirror
+
+**Decision:** PostgreSQL stays authoritative. `SpacetimeSink` (an `OutboxSink`) forwards each event to one idempotent reducer, enabled only by `SPACETIMEDB_ENABLED=true`. See `docs/SPACETIMEDB.md`.
+
+**Consequences:** Nothing in the rules or WebSocket changes; a mirror outage only delays delivery. Real-server integration and client subscriptions are future work.
+
+## ADR-026: Combat records are summary-public, detail-private
+
+**Decision:** Kingdom totals are public; battle-level records are visible to members and allies of members.
+
+**Consequences:** Rankings stay open, while war details (who fought whom, troops, plunder) are not leaked to rivals.
+

@@ -137,6 +137,48 @@ macro_rules! history_select {
 }
 
 impl WorldService {
+    /// Full battle records of a kingdom are visible to its members and to
+    /// players allied with any member; everyone else gets the summary only.
+    pub async fn can_view_kingdom_record(
+        &self,
+        viewer: PlayerId,
+        kingdom: Uuid,
+    ) -> Result<bool, SocialError> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM kingdom_members m WHERE m.kingdom_id = $1 \
+             AND (m.player_id = $2 OR allied_players(m.player_id, $2, $3)))",
+        )
+        .bind(kingdom)
+        .bind(viewer.as_uuid())
+        .bind(self.now())
+        .fetch_one(self.pool())
+        .await?)
+    }
+
+    /// Totals only: no opponents, wars, troops or plunder.
+    pub async fn kingdom_combat_summary(
+        &self,
+        kingdom: Uuid,
+    ) -> Result<LifetimeStats, SocialError> {
+        Ok(sqlx::query_as::<_, LifetimeStats>(concat!(
+            "SELECT count(*)::bigint AS battles, ",
+            "count(*) FILTER (WHERE won)::bigint AS wins, ",
+            "count(*) FILTER (WHERE NOT won)::bigint AS losses, ",
+            "COALESCE(sum(",
+            units!("troops_in"),
+            "), 0)::bigint AS units_deployed, ",
+            "COALESCE(sum(",
+            units!("troops_lost"),
+            "), 0)::bigint AS units_lost, ",
+            "count(*) FILTER (WHERE homeland)::bigint AS homeland_battles, ",
+            "count(*) FILTER (WHERE siege_id IS NOT NULL)::bigint AS siege_battles ",
+            "FROM battle_participants WHERE kingdom_id = $1"
+        ))
+        .bind(kingdom)
+        .fetch_one(self.pool())
+        .await?)
+    }
+
     fn period_start(&self, period: Period) -> DateTime<Utc> {
         let now = self.now();
         match period {

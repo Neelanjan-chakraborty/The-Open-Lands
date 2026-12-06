@@ -3,7 +3,9 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use tol_config::{EconomyConfig, WorldConfig};
-use tol_world::{LogSink, WorldService, ensure_world};
+use tol_world::{
+    LogSink, OutboxSink, SpacetimeConfig, SpacetimeSink, Transport, WorldService, ensure_world,
+};
 use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
 
@@ -263,7 +265,7 @@ async fn tick(
         .repairs
         .len();
     let dispatched = service
-        .dispatch_outbox(&LogSink, 200)
+        .dispatch_outbox(sink().as_ref(), 200)
         .await
         .context("failed to dispatch the outbox")?;
 
@@ -304,5 +306,37 @@ where
             .map_err(|error| anyhow::anyhow!("{name} is invalid: {error}")),
         Err(std::env::VarError::NotPresent) => Ok(default),
         Err(error) => Err(anyhow::anyhow!("{name} is invalid: {error}")),
+    }
+}
+
+struct HttpTransport;
+
+impl Transport for HttpTransport {
+    fn post(
+        &self,
+        url: &str,
+        bearer: Option<&str>,
+        body: &serde_json::Value,
+    ) -> Result<(), String> {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(std::time::Duration::from_secs(5)))
+            .build()
+            .into();
+        let mut request = agent.post(url);
+        if let Some(token) = bearer {
+            request = request.header("Authorization", &format!("Bearer {token}"));
+        }
+        request
+            .send_json(body)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+}
+
+/// The SpacetimeDB mirror when `SPACETIMEDB_ENABLED=true`, otherwise a log sink.
+fn sink() -> Box<dyn OutboxSink> {
+    match SpacetimeConfig::from_env() {
+        Some(config) => Box::new(SpacetimeSink::new(config, HttpTransport)),
+        None => Box::new(LogSink),
     }
 }

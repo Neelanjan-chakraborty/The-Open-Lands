@@ -17,10 +17,11 @@ pub mod world_state;
 pub use auth::{AuthResponse, LoginRequest, RegisterRequest};
 pub use completion::{
     AdjustTributeRequest, CombatHistoryEntryDto, CombatHistoryResponse, CombatRankingResponse,
-    CombatStatsResponse, DefenceGrantRequest, DefenceRequestBody, IntelDto, LiveClientMessage,
-    LiveServerMessage, PoliciesResponse, PolicyDto, PolicyLogEntryDto, PolicyLogResponse, RankDto,
-    SetPolicyRequest, SetVisionRequest, TributeEntryDto, TributeResponse, VisibleArmyDto,
-    VisibleTileDto, VisionLevelDto, VisionResponse, WarReportEntryDto, WarReportResponse,
+    CombatStatsResponse, DefenceGrantRequest, DefenceRequestBody, IntelDto, KingdomCombatResponse,
+    LiveClientMessage, LiveServerMessage, PoliciesResponse, PolicyDto, PolicyLogEntryDto,
+    PolicyLogResponse, RankDto, SetPolicyRequest, SetVisionRequest, TributeEntryDto,
+    TributeResponse, VisibleArmyDto, VisibleBuildingDto, VisibleSettlementDto, VisibleTileDto,
+    VisionLevelDto, VisionResponse, WarReportEntryDto, WarReportResponse,
 };
 pub use economy::{
     BuildRequest, BuildingDto, BuildingsResponse, CancelConstructionResponse, CollectResponse,

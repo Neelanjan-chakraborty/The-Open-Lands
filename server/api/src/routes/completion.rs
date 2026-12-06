@@ -7,10 +7,10 @@ use serde::Deserialize;
 use tol_model::{AxialCoord, ResourceKind};
 use tol_protocol::{
     AdjustTributeRequest, CombatHistoryEntryDto, CombatHistoryResponse, CombatRankingResponse,
-    CombatStatsResponse, DefenceGrantRequest, DefenceRequestBody, IntelDto, PoliciesResponse,
-    PolicyDto, PolicyLogEntryDto, PolicyLogResponse, RankDto, SetPolicyRequest, SetVisionRequest,
-    TributeEntryDto, TributeResponse, VisibleArmyDto, VisibleTileDto, VisionLevelDto,
-    VisionResponse, WarReportEntryDto, WarReportResponse,
+    CombatStatsResponse, DefenceGrantRequest, DefenceRequestBody, IntelDto, KingdomCombatResponse,
+    PoliciesResponse, PolicyDto, PolicyLogEntryDto, PolicyLogResponse, RankDto, SetPolicyRequest,
+    SetVisionRequest, TributeEntryDto, TributeResponse, VisibleArmyDto, VisibleTileDto,
+    VisionLevelDto, VisionResponse, WarReportEntryDto, WarReportResponse,
 };
 use tol_world::{HistoryRow, Period, Scope, VisionLevel};
 use uuid::Uuid;
@@ -38,6 +38,28 @@ pub async fn vision(
         )
         .await?;
     Ok(Json(VisionResponse {
+        buildings: view
+            .buildings
+            .into_iter()
+            .map(|b| tol_protocol::VisibleBuildingDto {
+                q: b.q,
+                r: b.r,
+                owner_player_id: b.owner,
+                kind: b.kind,
+                level: b.level,
+            })
+            .collect(),
+        settlements: view
+            .settlements
+            .into_iter()
+            .map(|s| tol_protocol::VisibleSettlementDto {
+                q: s.q,
+                r: s.r,
+                owner_player_id: s.owner,
+                name: s.name,
+                level: s.level,
+            })
+            .collect(),
         tiles: view
             .tiles
             .into_iter()
@@ -336,23 +358,35 @@ pub async fn my_history(
 
 pub async fn kingdom_history(
     State(state): State<AppState>,
-    _user: AuthUser,
+    user: AuthUser,
     Path(kingdom): Path<Uuid>,
     Query(query): Query<PageQuery>,
-) -> Result<Json<CombatHistoryResponse>, AppError> {
-    let rows = state
+) -> Result<Json<KingdomCombatResponse>, AppError> {
+    let summary = state.world.kingdom_combat_summary(kingdom).await?;
+    let detailed = state
         .world
-        .kingdom_combat_history(kingdom, query.before, query.limit.unwrap_or(30))
+        .can_view_kingdom_record(user.player_id, kingdom)
         .await?;
-    Ok(Json(history(rows)))
+    let entries = if detailed {
+        history(
+            state
+                .world
+                .kingdom_combat_history(kingdom, query.before, query.limit.unwrap_or(30))
+                .await?,
+        )
+        .entries
+    } else {
+        Vec::new()
+    };
+    Ok(Json(KingdomCombatResponse {
+        summary: stats(summary),
+        detailed,
+        entries,
+    }))
 }
 
-pub async fn my_stats(
-    State(state): State<AppState>,
-    user: AuthUser,
-) -> Result<Json<CombatStatsResponse>, AppError> {
-    let stats = state.world.lifetime_stats(user.player_id).await?;
-    Ok(Json(CombatStatsResponse {
+fn stats(stats: tol_world::LifetimeStats) -> CombatStatsResponse {
+    CombatStatsResponse {
         battles: stats.battles,
         wins: stats.wins,
         losses: stats.losses,
@@ -360,7 +394,16 @@ pub async fn my_stats(
         units_lost: stats.units_lost,
         homeland_battles: stats.homeland_battles,
         siege_battles: stats.siege_battles,
-    }))
+    }
+}
+
+pub async fn my_stats(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<CombatStatsResponse>, AppError> {
+    Ok(Json(stats(
+        state.world.lifetime_stats(user.player_id).await?,
+    )))
 }
 
 pub async fn war_report(

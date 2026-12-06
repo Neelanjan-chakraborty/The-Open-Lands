@@ -18,5 +18,7 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
+ureq = { version = "3", features = ["json"] }
+serde_json.workspace = true
 tol-config.workspace = true
 tol-world.workspace = true

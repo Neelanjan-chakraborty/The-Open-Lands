@@ -111,14 +111,10 @@ async fn send(socket: &mut Socket, text: &str) {
         .unwrap();
 }
 
-#[tokio::test]
-async fn real_clients_play_a_live_battle_over_websockets() {
-    let Ok(url) = std::env::var("DATABASE_URL") else {
-        eprintln!("DATABASE_URL not set; skipping");
-        return;
-    };
+async fn boot() -> Option<(sqlx::PgPool, Arc<ManualClock>, WorldService, SocketAddr)> {
+    let url = std::env::var("DATABASE_URL").ok()?;
     let pool = PgPoolOptions::new()
-        .max_connections(8)
+        .max_connections(24)
         .connect(&url)
         .await
         .unwrap();
@@ -169,6 +165,15 @@ async fn real_clients_play_a_live_battle_over_websockets() {
         .unwrap();
     });
 
+    Some((pool, clock, service, addr))
+}
+
+#[tokio::test]
+async fn real_clients_play_a_live_battle_over_websockets() {
+    let Some((pool, clock, service, addr)) = boot().await else {
+        eprintln!("DATABASE_URL not set; skipping");
+        return;
+    };
     let attacker = add_player(&pool, &service, &clock).await;
     let defender = add_player(&pool, &service, &clock).await;
     for player in [&attacker, &defender] {
@@ -351,5 +356,133 @@ async fn real_clients_play_a_live_battle_over_websockets() {
     send(&mut a, hold).await;
     assert!(
         matches!(next(&mut a).await, LiveServerMessage::Error { message } if message.contains("not in a battle"))
+    );
+}
+
+/// Many simultaneous sockets, a reconnect storm, and delivery latency.
+#[tokio::test]
+async fn many_clients_stay_in_sync_through_a_reconnect_storm() {
+    let Some((pool, clock, service, addr)) = boot().await else {
+        eprintln!("DATABASE_URL not set; skipping");
+        return;
+    };
+    const PAIRS: usize = 8;
+    let mut pairs = Vec::new();
+    while pairs.len() < PAIRS {
+        let attacker = add_player(&pool, &service, &clock).await;
+        let defender = add_player(&pool, &service, &clock).await;
+        service.economy_snapshot(attacker.id).await.unwrap();
+        service.economy_snapshot(defender.id).await.unwrap();
+        sqlx::query("UPDATE player_resources SET amount = 1000 WHERE player_id = ANY($1)")
+            .bind([attacker.id.as_uuid(), defender.id.as_uuid()].as_slice())
+            .execute(&pool)
+            .await
+            .unwrap();
+        service.declare_war(attacker.id, defender.id).await.unwrap();
+        service
+            .recruit(defender.id, Some("Guard".into()), Troops::new(8, 0, 0))
+            .await
+            .unwrap();
+        let army = service
+            .recruit(attacker.id, None, Troops::new(0, 0, 6))
+            .await
+            .unwrap()
+            .army;
+        clock.advance(TimeDelta::seconds(11));
+        // Terrain can wall two spawns apart; such a pair is simply replaced.
+        let Ok(march) = service
+            .move_army(attacker.id, army.id, defender.center)
+            .await
+        else {
+            continue;
+        };
+        pairs.push((attacker, defender, march.arrives_at.unwrap()));
+    }
+
+    // Everyone connects at the same moment.
+    let mut sockets = Vec::new();
+    for (a, d, _) in &pairs {
+        let (sa, sd) = tokio::join!(connect(addr, Some(&a.token)), connect(addr, Some(&d.token)));
+        sockets.push((sa.expect("attacker"), sd.expect("defender")));
+    }
+    for (a, d) in &mut sockets {
+        assert!(matches!(next(a).await, LiveServerMessage::Waiting));
+        assert!(matches!(next(d).await, LiveServerMessage::Waiting));
+    }
+
+    let last = pairs.iter().map(|p| p.2).max().unwrap();
+    clock.advance(last - clock.now() + TimeDelta::seconds(1));
+    service.resolve_due_arrivals().await.unwrap();
+    let mut battles = Vec::new();
+    for (a, d) in &mut sockets {
+        let LiveServerMessage::Battle { battle_id, .. } = next(a).await else {
+            panic!("expected a battle");
+        };
+        assert!(matches!(next(d).await, LiveServerMessage::Battle { .. }));
+        battles.push(battle_id);
+    }
+
+    // Half of the defenders drop and come back while every battle advances.
+    let mut reconnected = Vec::new();
+    let mut kept = Vec::new();
+    for (i, (a, d)) in sockets.into_iter().enumerate() {
+        if i % 2 == 0 {
+            drop(d);
+            let token = &pairs[i].1.token;
+            let mut fresh = connect(addr, Some(token)).await.expect("reconnects");
+            assert!(matches!(next(&mut fresh).await, LiveServerMessage::Waiting));
+            let LiveServerMessage::Battle {
+                battle_id,
+                snapshot,
+                ..
+            } = next(&mut fresh).await
+            else {
+                panic!("a reconnecting client is put back in its battle");
+            };
+            assert_eq!(battle_id, battles[i]);
+            assert!(snapshot.is_some(), "state recovered on reconnect");
+            reconnected.push((a, fresh));
+        } else {
+            kept.push((a, d));
+        }
+    }
+
+    let started = std::time::Instant::now();
+    let steps =
+        futures_util::future::join_all(battles.iter().map(|id| service.advance_live(*id, 40)))
+            .await;
+    assert!(steps.iter().all(Result::is_ok));
+    let mut latencies = Vec::new();
+    let all = reconnected.iter_mut().chain(kept.iter_mut());
+    for (a, d) in all {
+        for socket in [a, d] {
+            loop {
+                let LiveServerMessage::Snapshot { snapshot, .. } = next(socket).await else {
+                    panic!("expected snapshots");
+                };
+                if snapshot.tick >= 40 {
+                    latencies.push(started.elapsed());
+                    break;
+                }
+            }
+        }
+    }
+    latencies.sort();
+    let p95 = latencies[latencies.len() * 95 / 100];
+    eprintln!(
+        "clients: {}, p50 {:?}, p95 {:?}, max {:?}",
+        latencies.len(),
+        latencies[latencies.len() / 2],
+        p95,
+        latencies.last().unwrap()
+    );
+    assert_eq!(
+        latencies.len(),
+        PAIRS * 2,
+        "every client received the final tick"
+    );
+    assert!(
+        p95 < Duration::from_secs(2),
+        "delivery stays fast under load"
     );
 }
