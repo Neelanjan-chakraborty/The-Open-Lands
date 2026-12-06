@@ -106,9 +106,8 @@
 
 ## ADR-014: Injected clock and lazy, ordered battle resolution
 
-**Decision:** Server time comes from a `Clock` trait (`SystemClock` in production, `ManualClock` in tests). Army arrivals are resolved lazily and in `(arrives_at, id)` order under a world-wide advisory lock; each player involved is first settled to the arrival instant. Combat is a pure function of inputs stored with the report, seeded from world seed, army, tile, and arrival time.
+**Decision:** Server time comes from a `Clock` trait (`SystemClock` in production, `ManualClock` in tests). Army arrivals are resolved lazily and in `(arrives_at, id)` order under a per-tile advisory lock (an arrival also defers to any older arrival on the same tile); each player involved is first settled to the arrival instant. Combat is a pure function of inputs stored with the report, seeded from world seed, army, tile, and arrival time.
 
 **Context:** Outcomes must be reproducible, never client-supplied, and safe under concurrent requests and restarts. Tests need to move time without editing rows.
 
-**Consequences:** Any request or scheduler tick can advance the world, with no background timers in memory. Battles serialize per world, which is fine at current scale but is the first thing to shard if contention appears. Upkeep and rate changes are exact to the arrival instant because both players are settled there.
-
+**Consequences:** Any request or scheduler tick can advance the world, with no background timers in memory. Battles on different tiles run in parallel; only fights over the same tile queue up. Upkeep and rate changes are exact to the arrival instant because both players are settled there.

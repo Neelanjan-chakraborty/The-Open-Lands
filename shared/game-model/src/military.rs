@@ -189,6 +189,10 @@ pub struct BattleReport {
     pub attacker_losses: Troops,
     pub defender_losses: Troops,
     pub tile_captured: bool,
+    /// The defending settlement was razed by this battle.
+    pub settlement_fell: bool,
+    /// Breaches the settlement had after this battle (0 for non-settlements).
+    pub siege_breaches: i64,
     pub plunder: [i64; 4],
 }
 

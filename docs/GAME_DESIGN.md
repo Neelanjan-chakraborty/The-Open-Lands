@@ -86,7 +86,7 @@ Anti-cheat requirements:
 
 ### Phase IV implementation
 
-Balance lives in `MilitaryConfig` (`shared/game-config`) and can be overridden through `ECONOMY_CONFIG_PATH` (the `military` key is optional in older files). Combat math is in `tol-core::combat`, routing in `tol-core::pathfinding`, orchestration in `server/world-server/src/military.rs`. See `docs/API.md` for the rules table. Not yet in: sieges of settlements, alliances and shared vision, desertion when food runs out (food simply drains to zero), multi-army reinforcement merging, and real-time battles.
+Balance lives in `MilitaryConfig` (`shared/game-config`) and can be overridden through `ECONOMY_CONFIG_PATH` (the `military` key is optional in older files). Combat math is in `tol-core::combat`, routing in `tol-core::pathfinding`, orchestration in `server/world-server/src/military.rs`. See `docs/API.md` for the rules table. Sieges (three breaches within 24 hours raze a capital) and hunger desertion (10% per hour while food is empty) are in. Not yet in: alliances and shared vision, merging armies, and real-time battles.
 
 ## Social systems
 

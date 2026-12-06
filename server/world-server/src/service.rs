@@ -649,7 +649,20 @@ impl WorldService {
                 .iter()
                 .map(|other| hex::distance(coord, *other))
                 .min();
-            if nearest.is_none_or(|distance| distance >= rules::MIN_SETTLEMENT_SPACING) {
+            if nearest.is_some_and(|distance| distance < rules::MIN_SETTLEMENT_SPACING) {
+                continue;
+            }
+            let (taken,): (bool,) = sqlx::query_as(
+                "SELECT EXISTS (SELECT 1 FROM world_tiles WHERE world_id = $1 \
+                 AND owner_player_id IS NOT NULL \
+                 AND q BETWEEN $2 - 1 AND $2 + 1 AND r BETWEEN $3 - 1 AND $3 + 1)",
+            )
+            .bind(self.world.id)
+            .bind(coord.q)
+            .bind(coord.r)
+            .fetch_one(&self.pool)
+            .await?;
+            if !taken {
                 return Ok(coord);
             }
         }

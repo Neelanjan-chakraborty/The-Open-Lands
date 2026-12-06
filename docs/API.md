@@ -402,16 +402,17 @@ Errors: `404 SETTLEMENT_NOT_FOUND`, `404 BUILDING_NOT_FOUND`, `404 QUEUE_ITEM_NO
 
 ## Armies and combat
 
-Clients send only intents. The server decides arrival times, battle outcomes, losses, plunder, and ownership. Arrivals resolve **lazily and in order**: any army, battle, or economy request (and every scheduler tick) first resolves all armies whose `arrives_at` has passed, oldest first, under a world-wide advisory lock. A battle is a pure function of inputs stored with its report, so any report can be replayed with `tol_core::combat::resolve`.
+Clients send only intents. The server decides arrival times, battle outcomes, losses, plunder, and ownership. Arrivals resolve **lazily and in order**: any army, battle, or economy request (and every scheduler tick) first resolves all armies whose `arrives_at` has passed, oldest first, under a per-tile advisory lock. A battle is a pure function of inputs stored with its report, so any report can be replayed with `tol_core::combat::resolve`.
 
 Rules:
 
+- Hunger: the food bill is paid from the stockpile. While the food store is empty and the net rate is negative, 10% of every army (at least one soldier per unit type) deserts each hour, until the bill is covered. Deserters are logged as `army.deserted` events.
 - Units: `spearman` (6 atk / 10 def), `archer` (10 / 5), `cavalry` (14 / 8, twice the speed, 2 supply). Each costs resources and eats food every hour; the food rate shown in the economy is net of army upkeep and may be negative.
 - Supply cap: `12 + 8 × settlement level`, counted across all of a player's armies.
 - Recruits appear at the settlement. Reinforcement only works for an idle army standing on the settlement tile. Both set a short `ready_at` cooldown.
 - Movement: one order per idle, ready army, to a land tile within 12 hexes. Cost uses A\* over deterministic terrain (mountains and swamps are slow, water is impassable); speed is the slowest unit in the army; `arrives_at = now + route time`.
 - Arrival: an unowned or own tile just stations the army. A tile under beginner protection repels it back to idle. Otherwise a battle is fought against the defender's idle armies on that tile, plus free militia and fortification if it is a settlement.
-- Outcome: defender strength gets terrain and fortification bonuses; both sides get seeded ±10% variance (seed = world seed, army, tile, arrival time). The loser is wiped out; the winner loses a share that grows with how close the fight was. A winning attacker plunders 20% of the defender's stockpile (bounded by their free storage; resources are conserved), and captures non-settlement tiles. Capturing destroys the buildings and pending construction on that tile and, in one transaction, releases the old ledger row, appends a `conquest` row, and updates `world_tiles`. Settlement tiles can be raided but not captured.
+- Outcome: defender strength gets terrain and fortification bonuses; both sides get seeded ±10% variance (seed = world seed, army, tile, arrival time). The loser is wiped out; the winner loses a share that grows with how close the fight was. A winning attacker plunders 20% of the defender's stockpile (bounded by their free storage; resources are conserved), and captures non-settlement tiles. Capturing destroys the buildings and pending construction on that tile and, in one transaction, releases the old ledger row, appends a `conquest` row, and updates `world_tiles`. A settlement tile is different: each winning attack adds a *breach* (they fade after 24 hours without a new one), and when the third breach lands the capital **falls**. It is captured and razed: its buildings and construction are destroyed, but the player keeps their other tiles, armies, and resources and can found a new capital. Battle reports carry `settlement_fell` and `siege_breaches`.
 - Winning armies get a battle cooldown before their next order.
 
 | Endpoint | Purpose |

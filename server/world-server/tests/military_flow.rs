@@ -38,6 +38,7 @@ async fn harness() -> Option<Harness> {
 
     let military = MilitaryConfig {
         max_move_distance: 40,
+        siege_breaches_to_fall: 2,
         ..MilitaryConfig::default()
     };
     let economy = EconomyConfig {
@@ -149,6 +150,18 @@ impl Harness {
                 .is_some()
             })
             .expect("a reachable enemy tile")
+    }
+
+    fn can_reach(&self, from: AxialCoord, to: AxialCoord) -> bool {
+        pathfinding::find_path(
+            &WorldConfig::default(),
+            from,
+            to,
+            self.military.max_move_distance,
+            self.military.seconds_per_tile,
+            200,
+        )
+        .is_some()
     }
 
     fn warp_to(&self, instant: DateTime<Utc>) {
@@ -604,4 +617,190 @@ async fn contested_tile_resolves_in_arrival_order() {
         c.id
     };
     assert_eq!(first_winner, earlier.as_uuid());
+}
+
+#[tokio::test]
+async fn repeated_sieges_raze_a_capital_and_it_can_be_refounded() {
+    let Some(h) = harness().await else {
+        return;
+    };
+    let a = h.open_player().await;
+    let b = h.open_player().await;
+    let c = h.open_player().await;
+    if !h.can_reach(a.center, b.center) || !h.can_reach(c.center, b.center) {
+        eprintln!("capital not reachable by both attackers; skipping");
+        return;
+    }
+    let sieges = |reports: Vec<tol_model::BattleReport>| reports.into_iter().next().unwrap();
+
+    let first = h.arm_and_march(&a, Troops::new(0, 0, 10), b.center).await;
+    h.warp_to(first.arrives_at.unwrap());
+    h.service.resolve_due_arrivals().await.unwrap();
+    let report = sieges(h.service.battles(a.id, 1).await.unwrap());
+    assert!(report.attacker_wins && !report.settlement_fell && !report.tile_captured);
+    assert_eq!(report.siege_breaches, 1);
+    assert_eq!(h.owner(b.center).await, Some(b.id.as_uuid()));
+    assert!(h.service.economy_snapshot(b.id).await.is_ok());
+
+    let second = h.arm_and_march(&c, Troops::new(0, 0, 10), b.center).await;
+    h.warp_to(second.arrives_at.unwrap());
+    h.service.resolve_due_arrivals().await.unwrap();
+    let report = sieges(h.service.battles(c.id, 1).await.unwrap());
+    assert!(report.settlement_fell && report.tile_captured);
+    assert_eq!(report.siege_breaches, 2);
+    assert_eq!(h.owner(b.center).await, Some(c.id.as_uuid()));
+    assert!(matches!(
+        h.service.economy_snapshot(b.id).await,
+        Err(EconomyError::SettlementNotFound)
+    ));
+    assert_eq!(
+        h.count(
+            "SELECT count(*) FROM game_events WHERE player_id = $1 AND event_type = 'settlement.fell'",
+            b.id.as_uuid()
+        )
+        .await,
+        1
+    );
+
+    let reborn = h
+        .service
+        .found_settlement(
+            b.id,
+            "Phoenix".into(),
+            None,
+            h.clock.now() + TimeDelta::hours(72),
+        )
+        .await
+        .expect("a fallen player can found a new capital");
+    assert_ne!(reborn.settlement.coord, b.center);
+    assert!(h.service.economy_snapshot(b.id).await.is_ok());
+}
+
+#[tokio::test]
+async fn old_breaches_fade_before_a_settlement_falls() {
+    let Some(h) = harness().await else {
+        return;
+    };
+    let a = h.open_player().await;
+    let b = h.open_player().await;
+    let c = h.open_player().await;
+    if !h.can_reach(a.center, b.center) || !h.can_reach(c.center, b.center) {
+        return;
+    }
+
+    let first = h.arm_and_march(&a, Troops::new(0, 0, 10), b.center).await;
+    h.warp_to(first.arrives_at.unwrap());
+    h.service.resolve_due_arrivals().await.unwrap();
+
+    h.clock
+        .advance(TimeDelta::seconds(h.military.siege_decay_seconds + 60));
+    let second = h.arm_and_march(&c, Troops::new(0, 0, 10), b.center).await;
+    h.warp_to(second.arrives_at.unwrap());
+    h.service.resolve_due_arrivals().await.unwrap();
+
+    let report = h.service.battles(c.id, 1).await.unwrap().remove(0);
+    assert!(report.attacker_wins);
+    assert!(!report.settlement_fell, "the first breach had faded");
+    assert_eq!(report.siege_breaches, 1);
+    assert_eq!(h.owner(b.center).await, Some(b.id.as_uuid()));
+}
+
+#[tokio::test]
+async fn starving_armies_desert_until_the_food_bill_is_paid() {
+    let Some(h) = harness().await else {
+        return;
+    };
+    let a = h.open_player().await;
+    h.set_amounts(a.id, 1_000, 1_000, 1_000, 1_000).await;
+    h.service
+        .recruit(a.id, None, Troops::new(0, 0, 10))
+        .await
+        .unwrap();
+    h.set_amounts(a.id, 0, 1_000, 1_000, 1_000).await;
+
+    h.clock.advance(TimeDelta::hours(3) + TimeDelta::seconds(5));
+    let snapshot = h.service.economy_snapshot(a.id).await.unwrap();
+    let armies = h.service.list_armies(a.id).await.unwrap();
+    assert_eq!(armies[0].troops.cavalry, 7, "10 -> 9 -> 8 -> 7");
+    assert_eq!(snapshot.stocks[ResourceKind::Food.index()].amount, 0);
+    assert_eq!(
+        h.count(
+            "SELECT count(*) FROM game_events WHERE player_id = $1 AND event_type = 'army.deserted'",
+            a.id.as_uuid()
+        )
+        .await,
+        3
+    );
+
+    h.clock.advance(TimeDelta::hours(120));
+    let after = h.service.economy_snapshot(a.id).await.unwrap();
+    assert!(h.service.list_armies(a.id).await.unwrap().is_empty());
+    assert_eq!(
+        after.stocks[ResourceKind::Food.index()].production_per_hour,
+        0,
+        "no army, no food bill"
+    );
+
+    h.clock.advance(TimeDelta::hours(1));
+    let fed = h.service.economy_snapshot(a.id).await.unwrap();
+    assert_eq!(fed.stocks[ResourceKind::Food.index()].amount, 0);
+}
+
+#[tokio::test]
+async fn battles_on_different_tiles_resolve_independently() {
+    let Some(h) = harness().await else {
+        return;
+    };
+    let a = h.open_player().await;
+    let b = h.open_player().await;
+    let c = h.open_player().await;
+    let for_a: Vec<_> = b
+        .granted
+        .iter()
+        .copied()
+        .filter(|tile| *tile != b.center && h.can_reach(a.center, *tile))
+        .collect();
+    let for_c: Vec<_> = b
+        .granted
+        .iter()
+        .copied()
+        .filter(|tile| *tile != b.center && h.can_reach(c.center, *tile))
+        .collect();
+    let Some((first, second)) = for_a
+        .iter()
+        .find_map(|x| for_c.iter().find(|y| *y != x).map(|y| (*x, *y)))
+    else {
+        eprintln!("no distinct reachable tiles; skipping");
+        return;
+    };
+
+    let gold_before = h.amount(b.id, ResourceKind::Gold).await;
+    let march_a = h.arm_and_march(&a, Troops::new(0, 0, 10), first).await;
+    let march_c = h.arm_and_march(&c, Troops::new(0, 0, 10), second).await;
+    h.warp_to(march_a.arrives_at.unwrap().max(march_c.arrives_at.unwrap()));
+
+    let mut tasks = Vec::new();
+    for _ in 0..8 {
+        let service = h.service.clone();
+        tasks.push(tokio::spawn(
+            async move { service.resolve_due_arrivals().await },
+        ));
+    }
+    for task in tasks {
+        task.await.unwrap().unwrap();
+    }
+
+    assert_eq!(h.owner(first).await, Some(a.id.as_uuid()));
+    assert_eq!(h.owner(second).await, Some(c.id.as_uuid()));
+    let mut taken = 0;
+    for player in [a.id, c.id] {
+        let reports = h.service.battles(player, 5).await.unwrap();
+        assert_eq!(reports.len(), 1);
+        taken += reports[0].plunder[ResourceKind::Gold.index()];
+    }
+    assert_eq!(
+        h.amount(b.id, ResourceKind::Gold).await,
+        gold_before - taken,
+        "plunder is conserved"
+    );
 }

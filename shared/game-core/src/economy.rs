@@ -221,6 +221,37 @@ pub fn recruit_cost(
     Some(config.unit(kind)?.cost.scaled(i64::from(count), 1))
 }
 
+/// Whole seconds until a stock of `amount` is empty at a negative `rate`,
+/// given the sub-unit `remainder` already accumulated.
+#[must_use]
+pub fn seconds_to_empty(amount: i64, remainder: i64, rate: i64) -> i64 {
+    if rate >= 0 {
+        return i64::MAX;
+    }
+    let owed =
+        i128::from(amount.max(0)) * i128::from(SECONDS_PER_HOUR) + i128::from(remainder.max(0));
+    let per_second = i128::from(rate.unsigned_abs());
+    i64::try_from((owed + per_second - 1) / per_second).unwrap_or(i64::MAX)
+}
+
+/// Troops lost in one round of starvation desertion. Rounds up, so even a
+/// lone soldier eventually leaves.
+#[must_use]
+pub fn desertion_losses(troops: &tol_model::Troops, percent: i64) -> tol_model::Troops {
+    let lose = |count: i32| {
+        if count <= 0 || percent <= 0 {
+            return 0;
+        }
+        let share = (i64::from(count) * percent.min(100) + 99) / 100;
+        i32::try_from(share.max(1)).unwrap_or(count).min(count)
+    };
+    tol_model::Troops::new(
+        lose(troops.spearmen),
+        lose(troops.archers),
+        lose(troops.cavalry),
+    )
+}
+
 /// Happiness in `0..=100` from housing pressure and food coverage.
 #[must_use]
 pub fn happiness(population_cap: i64, population_used: i64, food_per_hour: i64) -> u8 {
@@ -478,6 +509,22 @@ mod tests {
         assert_eq!(derived.rates[0], without.rates[0] - upkeep);
         let starving = derive(&config, 1, &[], upkeep);
         assert_eq!(starving.rates[0], -upkeep);
+    }
+
+    #[test]
+    fn starvation_timing_and_desertion_rounding() {
+        assert_eq!(seconds_to_empty(10, 0, -10), 3_600);
+        assert_eq!(seconds_to_empty(0, 0, -10), 0);
+        assert_eq!(seconds_to_empty(1, 0, -3_600), 1);
+        assert_eq!(seconds_to_empty(5, 0, 1), i64::MAX);
+        let (amount, _) = accrue_with_remainder(7, 100, -7, 100, seconds_to_empty(7, 100, -7));
+        assert_eq!(amount, 0);
+
+        let losses = desertion_losses(&tol_model::Troops::new(1, 10, 0), 10);
+        assert_eq!((losses.spearmen, losses.archers, losses.cavalry), (1, 1, 0));
+        let all = desertion_losses(&tol_model::Troops::new(3, 0, 0), 100);
+        assert_eq!(all.spearmen, 3);
+        assert!(desertion_losses(&tol_model::Troops::new(5, 5, 5), 0).is_empty());
     }
 
     #[test]

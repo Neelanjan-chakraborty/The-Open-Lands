@@ -139,6 +139,7 @@ The player's capital. Phase 2 allows one settlement per player.
 | `tile_id` BIGINT FK UNIQUE | The settlement tile |
 | `name` TEXT | 1–32 characters after protocol validation |
 | `level` INTEGER | Starts at 1; `CHECK (level <= 10)`; raised by settlement upgrades |
+| `siege_breaches`, `last_breach_at` | Winning attacks against the capital and when the last one landed; reset after the decay window. The row is deleted when the capital falls (cascading to its buildings and queue) |
 | `founded_at` TIMESTAMPTZ | Founding time |
 
 Founding also grants and protects the surrounding claimable tiles and inserts their ledger rows.
@@ -156,6 +157,7 @@ One row per player and resource kind.
 | `production_per_hour` BIGINT | Effective **net** hourly rate (buildings × happiness − army food upkeep); may be negative (migration 0006) |
 | `accrual_remainder` BIGINT | Sub-unit remainder in unit-seconds (`0..3600`) so settling never loses production |
 | `updated_at` TIMESTAMPTZ | Accrual cursor; advances in whole seconds |
+| `starving_since` TIMESTAMPTZ | Food row only: when the food store ran dry under a negative net rate (drives desertion); NULL otherwise |
 
 Registration inserts the configured starting inventory. Reads heal missing rows from configuration. Claims deduct gold with a conditional `UPDATE ... WHERE amount >= cost`, so concurrent claims cannot overspend.
 
@@ -205,7 +207,7 @@ One row per resolved arrival. Stores every replay input (`seed`, `variance_perce
 
 Every economy command (and `claim_tile`) takes locks in one order: `player_resources` rows (`FOR UPDATE`) → `settlements` row → due `construction_queue` rows → tiles. The resource lock serializes a player's commands, so charges cannot overspend and a queue item cannot complete twice. Charges still use conditional `UPDATE ... WHERE amount >= cost`.
 
-Military locking: battle advisory lock (`battle:{world}`) → `player_resources` rows of both players, sorted by player → army rows → tile rows. Economy commands take resources first, so the two never form a cycle.
+Military locking: per-tile battle advisory lock (`battle:{world}:{q}:{r}`, so fights on different tiles run in parallel; an arrival waits for any older arrival on the same tile) → `player_resources` rows of both players, sorted by player → army rows → tile rows. Economy commands take resources first, so the two never form a cycle.
 
 Audit events: `army.recruited`, `army.reinforced`, `army.moved`, `army.arrived`, `army.repelled`, `army.disbanded`, `battle.resolved`, `territory.conquered`, `building.demolished`, `economy.collected`, `building.queued`, `building.completed`, `building.upgrade_queued`, `settlement.upgrade_queued`, `settlement.upgraded`, `construction.cancelled`.
 

@@ -196,6 +196,7 @@ pub struct UnitDef {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct MilitaryConfig {
     pub units: Vec<UnitDef>,
     pub base_supply_cap: i64,
@@ -212,6 +213,13 @@ pub struct MilitaryConfig {
     pub plunder_percent: i64,
     /// Each side's strength varies by up to this many percent, seeded.
     pub variance_percent: i64,
+    /// Winning attacks needed to make a settlement fall.
+    pub siege_breaches_to_fall: i32,
+    /// Breaches are forgotten after this long without a new one.
+    pub siege_decay_seconds: i64,
+    /// While food is gone, a share of every army deserts this often.
+    pub desertion_interval_seconds: i64,
+    pub desertion_percent: i64,
 }
 
 impl Default for MilitaryConfig {
@@ -264,6 +272,10 @@ impl Default for MilitaryConfig {
             fortification_per_level_percent: 10,
             plunder_percent: 20,
             variance_percent: 10,
+            siege_breaches_to_fall: 3,
+            siege_decay_seconds: 24 * 3_600,
+            desertion_interval_seconds: 3_600,
+            desertion_percent: 10,
         }
     }
 }
@@ -306,6 +318,10 @@ impl MilitaryConfig {
             || self.militia_per_level < 0
             || !(0..=100).contains(&self.plunder_percent)
             || !(0..=50).contains(&self.variance_percent)
+            || self.siege_breaches_to_fall < 1
+            || self.siege_decay_seconds < 0
+            || self.desertion_interval_seconds <= 0
+            || !(0..=100).contains(&self.desertion_percent)
             || self.base_supply_cap < 0
             || self.supply_per_settlement_level < 0
         {

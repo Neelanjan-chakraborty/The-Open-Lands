@@ -6,7 +6,7 @@
 //! the right instant), then accrues up to the database clock. Lock order is
 //! resources → settlement → queue → tiles, matching `claim_tile`.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::json;
 use sqlx::{FromRow, Postgres, Transaction};
 use tol_config::ResourceCost;
@@ -657,7 +657,8 @@ impl WorldService {
 
         let rows = sqlx::query_as::<_, StockRow>(
             r#"
-            SELECT resource, amount, capacity, production_per_hour, accrual_remainder, updated_at
+            SELECT resource, amount, capacity, production_per_hour, accrual_remainder, updated_at,
+                   starving_since
             FROM player_resources
             WHERE player_id = $1
             ORDER BY resource
@@ -668,8 +669,12 @@ impl WorldService {
         .fetch_all(&mut *transaction)
         .await?;
         let now = at;
+        let mut starving: Option<DateTime<Utc>> = None;
         let mut states = Vec::with_capacity(RESOURCE_COUNT);
         for row in rows {
+            if row.resource == ResourceKind::Food.code() {
+                starving = row.starving_since;
+            }
             if usize::try_from(row.resource).ok() != Some(states.len()) {
                 return Err(EconomyError::Corrupt("unexpected resource rows"));
             }
@@ -696,7 +701,7 @@ impl WorldService {
             settlement.ok_or(EconomyError::SettlementNotFound)?;
 
         let mut buildings = load_buildings(&mut transaction, player_id).await?;
-        let upkeep = {
+        let mut upkeep = {
             let (spearmen, archers, cavalry): (i64, i64, i64) = sqlx::query_as(
                 "SELECT COALESCE(SUM(spearmen), 0)::BIGINT, COALESCE(SUM(archers), 0)::BIGINT, \
                  COALESCE(SUM(cavalry), 0)::BIGINT FROM armies WHERE player_id = $1",
@@ -726,7 +731,7 @@ impl WorldService {
                 })
                 .collect();
             let derived = economy::derive(economy, level, &owned, upkeep);
-            economy::advance(&mut stocks, &derived, item.completes_at);
+            advance_tracking(&mut stocks, &derived, item.completes_at, &mut starving);
 
             match item.kind {
                 QueueKind::Build => {
@@ -831,10 +836,49 @@ impl WorldService {
                 level: building.level,
             })
             .collect();
-        let derived = economy::derive(economy, level, &owned, upkeep);
-        economy::advance(&mut stocks, &derived, now);
+        let military = &economy.military;
+        let interval = TimeDelta::seconds(military.desertion_interval_seconds);
+        for _ in 0..1_000 {
+            let derived = economy::derive(economy, level, &owned, upkeep);
+            let food = stocks[ResourceKind::Food.index()];
+            if starving.is_none()
+                && food.amount == 0
+                && derived.rates[ResourceKind::Food.index()] < 0
+            {
+                starving = Some(food.updated_at);
+            }
+            let boundary = starving
+                .map(|since| since + interval)
+                .filter(|at| *at <= now);
+            advance_tracking(
+                &mut stocks,
+                &derived,
+                boundary.unwrap_or(now),
+                &mut starving,
+            );
+            match boundary {
+                None => break,
+                Some(at) if starving.is_some() => {
+                    upkeep -= self
+                        .desert(&mut transaction, player_id, military.desertion_percent, at)
+                        .await?;
+                    upkeep = upkeep.max(0);
+                    starving = Some(at);
+                }
+                Some(_) => {}
+            }
+        }
 
         persist_stocks(&mut transaction, player_id, &stocks).await?;
+        sqlx::query(
+            "UPDATE player_resources SET starving_since = $2 \
+             WHERE player_id = $1 AND resource = $3",
+        )
+        .bind(player_id.as_uuid())
+        .bind(starving)
+        .bind(ResourceKind::Food.code())
+        .execute(&mut *transaction)
+        .await?;
 
         let mut gained = [0_i64; RESOURCE_COUNT];
         for (index, value) in gained.iter_mut().enumerate() {
@@ -852,6 +896,62 @@ impl WorldService {
             gained,
             upkeep,
         })
+    }
+
+    /// One round of desertion across all of the player's armies. Returns the
+    /// food upkeep the deserters no longer cost.
+    async fn desert(
+        &self,
+        transaction: &mut Transaction<'static, Postgres>,
+        player_id: PlayerId,
+        percent: i64,
+        at: DateTime<Utc>,
+    ) -> Result<i64, EconomyError> {
+        let rows: Vec<(Uuid, i32, i32, i32)> = sqlx::query_as(
+            "SELECT id, spearmen, archers, cavalry FROM armies WHERE player_id = $1 \
+             ORDER BY id FOR UPDATE",
+        )
+        .bind(player_id.as_uuid())
+        .fetch_all(&mut **transaction)
+        .await?;
+
+        let military = &self.economy().military;
+        let mut total = tol_model::Troops::default();
+        for (id, spearmen, archers, cavalry) in rows {
+            let troops = tol_model::Troops::new(spearmen, archers, cavalry);
+            let lost = economy::desertion_losses(&troops, percent);
+            if lost.is_empty() {
+                continue;
+            }
+            total = total.plus(&lost);
+            let left = troops.minus(&lost);
+            if left.is_empty() {
+                sqlx::query("DELETE FROM armies WHERE id = $1")
+                    .bind(id)
+                    .execute(&mut **transaction)
+                    .await?;
+            } else {
+                sqlx::query(
+                    "UPDATE armies SET spearmen = $2, archers = $3, cavalry = $4 WHERE id = $1",
+                )
+                .bind(id)
+                .bind(left.spearmen)
+                .bind(left.archers)
+                .bind(left.cavalry)
+                .execute(&mut **transaction)
+                .await?;
+            }
+        }
+        if !total.is_empty() {
+            self.event(
+                transaction,
+                player_id,
+                "army.deserted",
+                json!({ "deserters": total, "reason": "starvation", "at": at }),
+            )
+            .await?;
+        }
+        Ok(economy::army_upkeep(military, &total))
     }
 
     /// Settle at the start of a claim so gold production is current. Returns
@@ -1028,6 +1128,32 @@ impl WorldService {
     }
 }
 
+/// Advance every pool and track when the food store ran dry under a negative
+/// net rate, which is what starts desertion.
+fn advance_tracking(
+    stocks: &mut [StockState; RESOURCE_COUNT],
+    derived: &Derived,
+    to: DateTime<Utc>,
+    starving: &mut Option<DateTime<Utc>>,
+) {
+    let food = ResourceKind::Food.index();
+    let before = stocks[food];
+    economy::advance(stocks, derived, to);
+    let rate = derived.rates[food];
+    if rate < 0 && stocks[food].amount == 0 {
+        if starving.is_none() {
+            let ran_dry = if before.amount > 0 {
+                economy::seconds_to_empty(before.amount, before.remainder, rate)
+            } else {
+                0
+            };
+            *starving = Some(before.updated_at + TimeDelta::seconds(ran_dry));
+        }
+    } else {
+        *starving = None;
+    }
+}
+
 pub(crate) async fn persist_stocks(
     transaction: &mut Transaction<'static, Postgres>,
     player_id: PlayerId,
@@ -1127,6 +1253,7 @@ struct StockRow {
     production_per_hour: i64,
     accrual_remainder: i64,
     updated_at: DateTime<Utc>,
+    starving_since: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, FromRow)]
