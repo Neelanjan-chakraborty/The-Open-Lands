@@ -4,7 +4,7 @@ A self-hosted, persistent, shared-world strategy game for Android, written in Ru
 
 Players found settlements, claim hexagonal territory, gather resources, build armies, and compete or cooperate on one authoritative world. The world is generated from a seed, stored in PostgreSQL, and served by a Rust backend. The Android client is built with Bevy and GameActivity.
 
-This repository is at the **Phase IV military** stage: players can found a protected settlement, claim hexes, build and upgrade an economy that accrues offline, recruit armies, march them across the map, and fight deterministic server-resolved battles that can conquer territory. Alliances, chat, and real-time battles are next.
+This repository is at the **Phase IV military** stage: players can found a protected settlement, claim hexes, build and upgrade an economy that accrues offline, recruit armies, and fight deterministic battles. Land is organised in three layers: a **permanent homeland** that can be occupied but never taken, **frontier provinces** that are conquered through scouting, siege, occupation and capture, and **kingdoms** that rise and collapse without ever erasing a player's home, culture or property. The world keeps a narrated chronicle. Chat, leaderboards and real-time battles are next.
 
 ## Stack
 
@@ -189,7 +189,8 @@ Implemented:
 - Territory and resource read endpoints.
 - Lazy offline resource accrual, buildings, construction queue, settlement levels, population, and happiness.
 - Economy endpoints: snapshot, collect, build, upgrade, cancel, demolish.
-- Armies: recruitment, supply and food upkeep, A* movement orders, deterministic combat with replayable battle reports, plunder, and tile conquest.
+- Armies: recruitment, supply and food upkeep, A* movement orders, deterministic combat with replayable battle reports, and plunder.
+- Permanent homelands (database-enforced), provinces, the siege/occupation/capture lifecycle, restitution and refuge, kingdoms, wars, treaties, vassalage, and an append-only chronicle with an outbox for external mirrors.
 - Injectable server clock and `ECONOMY_CONFIG_PATH` balance overrides.
 - World info, chunk batch, and single tile endpoints.
 - Background scheduler with protection expiry, settlement counts, and event retention.

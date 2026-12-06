@@ -104,6 +104,12 @@ pub struct Building {
     pub kind: BuildingKind,
     pub level: i32,
     pub created_at: DateTime<Utc>,
+    pub builder_player_id: Option<PlayerId>,
+    pub culture: Option<String>,
+    /// A captured or damaged building produces less until repaired.
+    pub damaged: bool,
+    pub captured_from: Option<PlayerId>,
+    pub captured_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

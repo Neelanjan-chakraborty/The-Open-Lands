@@ -13,7 +13,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::json;
 use sqlx::{FromRow, Postgres, Transaction};
 use tol_config::ResourceCost;
-use tol_core::{combat, economy, pathfinding, rules, worldgen};
+use tol_core::{combat, economy, pathfinding, worldgen};
 use tol_model::{
     Army, ArmyId, ArmyStatus, AxialCoord, BattleId, BattleReport, PlayerId, ResourceKind,
     TerrainType, Troops, UnitKind,
@@ -53,7 +53,7 @@ macro_rules! battle_select {
     };
 }
 
-type TileFacts = (i64, i16, Option<Uuid>, Option<DateTime<Utc>>);
+type TileFacts = (i64, i16, Option<Uuid>, Option<DateTime<Utc>>, String);
 
 const MAX_RESOLVED_PER_CALL: usize = 200;
 
@@ -286,11 +286,19 @@ impl WorldService {
         .bind(destination.r)
         .fetch_optional(&mut *transaction)
         .await?;
-        if let Some((Some(owner), Some(until))) = target
+        if let Some((Some(owner), until)) = target
             && owner != player_id.as_uuid()
-            && until > now
         {
-            return Err(MilitaryError::Protected);
+            if until.is_some_and(|until| until > now) {
+                return Err(MilitaryError::Protected);
+            }
+            if self
+                .war_between(&mut transaction, player_id.as_uuid(), owner, now)
+                .await?
+                .is_none()
+            {
+                return Err(MilitaryError::NoWar);
+            }
         }
 
         let speed = UnitKind::ALL
@@ -491,7 +499,7 @@ impl WorldService {
         }
 
         let tile: Option<TileFacts> = sqlx::query_as(
-            "SELECT id, terrain, owner_player_id, protected_until FROM world_tiles \
+            "SELECT id, terrain, owner_player_id, protected_until, tile_class FROM world_tiles \
              WHERE world_id = $1 AND q = $2 AND r = $3 FOR UPDATE",
         )
         .bind(world.id)
@@ -499,9 +507,11 @@ impl WorldService {
         .bind(dest_r)
         .fetch_optional(&mut *tx)
         .await?;
-        let (tile_id, terrain, owner, protected_until) = match tile {
-            Some((id, terrain, owner, protected)) => (Some(id), terrain, owner, protected),
-            None => (None, 0, None, None),
+        let (tile_id, terrain, owner, protected_until, tile_class) = match tile {
+            Some((id, terrain, owner, protected, class)) => {
+                (Some(id), terrain, owner, protected, class)
+            }
+            None => (None, 0, None, None, "frontier".to_string()),
         };
         if owner.is_some_and(|owner| !involved.contains(&owner)) {
             return Ok(true);
@@ -509,8 +519,66 @@ impl WorldService {
 
         let attacker_id = PlayerId::from_uuid(attacker);
         let hostile = owner.filter(|owner| *owner != attacker);
+        let repel = |reason: &'static str| {
+            (
+                "UPDATE armies SET status = 'idle', dest_q = NULL, dest_r = NULL, \
+                 departed_at = NULL, arrives_at = NULL, ready_at = $2 WHERE id = $1",
+                reason,
+            )
+        };
 
-        let Some(defender) = hostile else {
+        // Who, if anyone, does the arriving army fight? The owner of hostile
+        // land, or enemy armies standing on land that is not theirs.
+        let mut defender = None;
+        let mut on_own_land = false;
+        if let Some(owner) = hostile {
+            if self
+                .war_between(&mut tx, attacker, owner, arrives_at)
+                .await?
+                .is_none()
+            {
+                let (sql, reason) = repel("no_war");
+                sqlx::query(sql)
+                    .bind(army_id)
+                    .bind(arrives_at)
+                    .execute(&mut *tx)
+                    .await?;
+                self.event(
+                    &mut tx,
+                    attacker_id,
+                    "army.repelled",
+                    json!({ "army_id": army_id, "q": dest_q, "r": dest_r, "reason": reason }),
+                )
+                .await?;
+                tx.commit().await?;
+                return Ok(true);
+            }
+            defender = Some(owner);
+            on_own_land = true;
+        } else {
+            let others: Vec<(Uuid,)> = sqlx::query_as(
+                "SELECT DISTINCT player_id FROM armies WHERE world_id = $1 AND status = 'idle' \
+                 AND q = $2 AND r = $3 AND player_id <> $4 ORDER BY player_id",
+            )
+            .bind(world.id)
+            .bind(dest_q)
+            .bind(dest_r)
+            .bind(attacker)
+            .fetch_all(&mut *tx)
+            .await?;
+            for (other,) in others {
+                if self
+                    .war_between(&mut tx, attacker, other, arrives_at)
+                    .await?
+                    .is_some()
+                {
+                    defender = Some(other);
+                    break;
+                }
+            }
+        }
+
+        let Some(defender) = defender else {
             sqlx::query(
                 "UPDATE armies SET status = 'idle', q = $2, r = $3, dest_q = NULL, dest_r = NULL, \
                  departed_at = NULL, arrives_at = NULL, ready_at = $4 WHERE id = $1",
@@ -521,6 +589,7 @@ impl WorldService {
             .bind(arrives_at)
             .execute(&mut *tx)
             .await?;
+            self.note_intel(&mut tx, attacker, dest, arrives_at).await?;
             self.event(
                 &mut tx,
                 attacker_id,
@@ -532,20 +601,18 @@ impl WorldService {
             return Ok(true);
         };
 
-        if protected_until.is_some_and(|until| until > arrives_at) {
-            sqlx::query(
-                "UPDATE armies SET status = 'idle', dest_q = NULL, dest_r = NULL, \
-                 departed_at = NULL, arrives_at = NULL, ready_at = $2 WHERE id = $1",
-            )
-            .bind(army_id)
-            .bind(arrives_at)
-            .execute(&mut *tx)
-            .await?;
+        if on_own_land && protected_until.is_some_and(|until| until > arrives_at) {
+            let (sql, reason) = repel("protected");
+            sqlx::query(sql)
+                .bind(army_id)
+                .bind(arrives_at)
+                .execute(&mut *tx)
+                .await?;
             self.event(
                 &mut tx,
                 attacker_id,
                 "army.repelled",
-                json!({ "army_id": army_id, "q": dest_q, "r": dest_r, "reason": "protected" }),
+                json!({ "army_id": army_id, "q": dest_q, "r": dest_r, "reason": reason }),
             )
             .await?;
             tx.commit().await?;
@@ -569,19 +636,15 @@ impl WorldService {
             .iter()
             .fold(Troops::default(), |total, army| total.plus(&army.troops));
 
-        let settlement: Option<SiegeRow> = match tile_id {
+        let settlement_level: Option<(i32,)> = match tile_id.filter(|_| on_own_land) {
             Some(id) => {
-                sqlx::query_as(
-                    "SELECT id, level, siege_breaches, last_breach_at FROM settlements \
-                     WHERE tile_id = $1",
-                )
-                .bind(id)
-                .fetch_optional(&mut *tx)
-                .await?
+                sqlx::query_as("SELECT level FROM settlements WHERE tile_id = $1")
+                    .bind(id)
+                    .fetch_optional(&mut *tx)
+                    .await?
             }
             None => None,
         };
-        let settlement_level = settlement.as_ref().map(|row| (row.level,));
         let militia = settlement_level.map_or(Troops::default(), |(level,)| {
             Troops::new(config.militia_per_level * level, 0, 0)
         });
@@ -651,86 +714,32 @@ impl WorldService {
             .await?;
         }
 
+        let homeland_tile = on_own_land && tile_class == "homeland";
+        let plunder_allowed = self
+            .apply_battle_to_siege(
+                &mut tx,
+                attacker,
+                defender,
+                dest,
+                outcome.attacker_wins,
+                homeland_tile,
+                arrives_at,
+            )
+            .await?;
         let mut plunder = [0_i64; 4];
-        if outcome.attacker_wins {
+        if outcome.attacker_wins && plunder_allowed {
             plunder = self
                 .plunder(&mut tx, attacker, defender, config.plunder_percent)
                 .await?;
         }
-
-        let mut settlement_fell = false;
-        let mut siege_breaches = 0_i32;
-        if outcome.attacker_wins
-            && let Some(row) = &settlement
+        if let Some(war) = self
+            .war_between(&mut tx, attacker, defender, arrives_at)
+            .await?
         {
-            let recent = row.last_breach_at.is_some_and(|last| {
-                arrives_at - last <= TimeDelta::seconds(config.siege_decay_seconds)
-            });
-            siege_breaches = if recent { row.siege_breaches } else { 0 } + 1;
-            if siege_breaches >= config.siege_breaches_to_fall {
-                settlement_fell = true;
-            } else {
-                sqlx::query(
-                    "UPDATE settlements SET siege_breaches = $2, last_breach_at = $3 \
-                     WHERE id = $1",
-                )
-                .bind(row.id)
-                .bind(siege_breaches)
-                .bind(arrives_at)
-                .execute(&mut *tx)
-                .await?;
-            }
+            self.extend_war_if_needed(&mut tx, war, arrives_at).await?;
         }
-
-        let captured =
-            outcome.attacker_wins && (settlement.is_none() || settlement_fell) && tile_id.is_some();
-        if captured && let Some(tile_id) = tile_id {
-            sqlx::query(
-                "UPDATE construction_queue SET status = 'cancelled', finished_at = $2 \
-                 WHERE tile_id = $1 AND status = 'pending'",
-            )
-            .bind(tile_id)
-            .bind(arrives_at)
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query("DELETE FROM buildings WHERE tile_id = $1")
-                .bind(tile_id)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query(
-                "UPDATE territory_ownership SET released_at = $2 \
-                 WHERE tile_id = $1 AND released_at IS NULL",
-            )
-            .bind(tile_id)
-            .bind(arrives_at)
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query(
-                "INSERT INTO territory_ownership (world_id, tile_id, player_id, acquired_at, \
-                 claim_reason) VALUES ($1, $2, $3, $4, 'conquest')",
-            )
-            .bind(world.id)
-            .bind(tile_id)
-            .bind(attacker)
-            .bind(arrives_at)
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query(
-                "UPDATE world_tiles SET owner_player_id = $2, protected_until = NULL, \
-                 explored = TRUE WHERE id = $1",
-            )
-            .bind(tile_id)
-            .bind(attacker)
-            .execute(&mut *tx)
-            .await?;
-        }
-
-        let mut camp = None;
-        if settlement_fell && let Some(row) = &settlement {
-            camp = self
-                .pitch_refugee_camp(&mut tx, row, defender, dest, arrives_at)
-                .await?;
-        }
+        self.note_intel(&mut tx, attacker, dest, arrives_at).await?;
+        let (captured, settlement_fell, siege_breaches) = (false, false, 0_i32);
 
         let battle_id = BattleId::new();
         sqlx::query(
@@ -782,8 +791,6 @@ impl WorldService {
             "origin": { "q": origin.q, "r": origin.r },
             "attacker_wins": outcome.attacker_wins,
             "tile_captured": captured,
-            "settlement_fell": settlement_fell,
-            "siege_breaches": siege_breaches,
         });
         self.event(&mut tx, attacker_id, "battle.resolved", payload.clone())
             .await?;
@@ -794,195 +801,15 @@ impl WorldService {
             payload,
         )
         .await?;
-        if settlement_fell {
-            for player in [attacker_id, PlayerId::from_uuid(defender)] {
-                self.event(
-                    &mut tx,
-                    player,
-                    "settlement.fell",
-                    json!({
-                        "q": dest_q,
-                        "r": dest_r,
-                        "battle_id": battle_id,
-                        "camp": camp.map(|coord| json!({ "q": coord.q, "r": coord.r })),
-                    }),
-                )
-                .await?;
-            }
-        }
-        if captured {
-            self.event(
-                &mut tx,
-                attacker_id,
-                "territory.conquered",
-                json!({ "q": dest_q, "r": dest_r, "from": defender }),
-            )
-            .await?;
-        }
-
         tx.commit().await?;
         Ok(true)
     }
 
-    /// A fallen capital is not the end: the survivors load the cart, pitch a
-    /// tent on land they still hold (or become homeless if they hold none),
-    /// and receive protection, supplies, volunteers, and bonuses.
-    async fn pitch_refugee_camp(
+    pub(crate) async fn settle_at(
         &self,
-        tx: &mut Transaction<'static, Postgres>,
-        fallen: &SiegeRow,
-        defender: Uuid,
-        danger: AxialCoord,
+        player: Uuid,
         at: DateTime<Utc>,
-    ) -> Result<Option<AxialCoord>, MilitaryError> {
-        let config = self.economy();
-        let refuge = &config.refuge;
-        let defender_id = PlayerId::from_uuid(defender);
-
-        let owned: Vec<(i64, i32, i32, bool)> = sqlx::query_as(
-            "SELECT t.id, t.q, t.r, EXISTS (SELECT 1 FROM buildings b WHERE b.tile_id = t.id) \
-             FROM world_tiles t WHERE t.world_id = $1 AND t.owner_player_id = $2 \
-             ORDER BY t.q, t.r",
-        )
-        .bind(self.record().id)
-        .bind(defender)
-        .fetch_all(&mut **tx)
-        .await?;
-        let candidates: Vec<(AxialCoord, bool)> = owned
-            .iter()
-            .map(|(_, q, r, built)| (AxialCoord::new(*q, *r), *built))
-            .collect();
-        let camp = rules::choose_camp_tile(&candidates, danger);
-
-        let already: Option<(Option<DateTime<Utc>>,)> =
-            sqlx::query_as("SELECT refuge_until FROM players WHERE id = $1")
-                .bind(defender)
-                .fetch_optional(&mut **tx)
-                .await?;
-        let first_fall = already
-            .and_then(|(until,)| until)
-            .is_none_or(|until| until <= at);
-
-        let mut new_level = 0;
-        match camp {
-            Some(camp) => {
-                let tile_id = owned
-                    .iter()
-                    .find(|(_, q, r, _)| (*q, *r) == (camp.q, camp.r))
-                    .map(|(id, ..)| *id)
-                    .ok_or(MilitaryError::Corrupt("camp tile vanished"))?;
-                sqlx::query(
-                    "UPDATE construction_queue SET status = 'cancelled', finished_at = $2 \
-                     WHERE tile_id = $1 AND status = 'pending'",
-                )
-                .bind(tile_id)
-                .bind(at)
-                .execute(&mut **tx)
-                .await?;
-                sqlx::query("DELETE FROM buildings WHERE tile_id = $1")
-                    .bind(tile_id)
-                    .execute(&mut **tx)
-                    .await?;
-                let (level,): (i32,) = sqlx::query_as(
-                    "UPDATE settlements SET tile_id = $2, level = GREATEST(1, level - $3), \
-                     siege_breaches = 0, last_breach_at = NULL WHERE id = $1 RETURNING level",
-                )
-                .bind(fallen.id)
-                .bind(tile_id)
-                .bind(refuge.level_drop)
-                .fetch_one(&mut **tx)
-                .await?;
-                new_level = level;
-            }
-            None => {
-                sqlx::query("DELETE FROM settlements WHERE id = $1")
-                    .bind(fallen.id)
-                    .execute(&mut **tx)
-                    .await?;
-            }
-        }
-
-        let mut volunteers = 0;
-        if first_fall {
-            let until = at + TimeDelta::hours(refuge.duration_hours);
-            sqlx::query(
-                "UPDATE players SET refuge_until = $2, refuge_relocations = 1 WHERE id = $1",
-            )
-            .bind(defender)
-            .bind(until)
-            .execute(&mut **tx)
-            .await?;
-            sqlx::query(
-                "UPDATE world_tiles SET protected_until = GREATEST(COALESCE(protected_until, $3), $3) \
-                 WHERE world_id = $1 AND owner_player_id = $2",
-            )
-            .bind(self.record().id)
-            .bind(defender)
-            .bind(at + TimeDelta::hours(refuge.protection_hours))
-            .execute(&mut **tx)
-            .await?;
-            for kind in ResourceKind::ALL {
-                sqlx::query(
-                    "UPDATE player_resources \
-                     SET amount = GREATEST(amount, LEAST(capacity, amount + $3)) \
-                     WHERE player_id = $1 AND resource = $2",
-                )
-                .bind(defender)
-                .bind(kind.code())
-                .bind(refuge.care_package.get(kind))
-                .execute(&mut **tx)
-                .await?;
-            }
-
-            if let Some(camp) = camp {
-                let military = &config.military;
-                let standing = self.standing_troops(tx, defender_id).await?;
-                let room =
-                    military.supply_cap(new_level) - economy::army_supply(military, &standing);
-                let guard = Troops::new(
-                    refuge
-                        .volunteers
-                        .min(i32::try_from(room.max(0)).unwrap_or(0)),
-                    0,
-                    0,
-                );
-                if !guard.is_empty() {
-                    volunteers = guard.spearmen;
-                    sqlx::query(
-                        "INSERT INTO armies (id, world_id, player_id, name, spearmen, archers, \
-                         cavalry, q, r, ready_at) VALUES ($1, $2, $3, 'Refugee Guard', $4, 0, 0, \
-                         $5, $6, $7)",
-                    )
-                    .bind(ArmyId::new().as_uuid())
-                    .bind(self.record().id)
-                    .bind(defender)
-                    .bind(guard.spearmen)
-                    .bind(camp.q)
-                    .bind(camp.r)
-                    .bind(at)
-                    .execute(&mut **tx)
-                    .await?;
-                }
-            }
-        }
-
-        self.event(
-            tx,
-            defender_id,
-            "settlement.relocated",
-            json!({
-                "by": "fall",
-                "camp": camp.map(|coord| json!({ "q": coord.q, "r": coord.r })),
-                "level": new_level,
-                "refuge_granted": first_fall,
-                "volunteers": volunteers,
-            }),
-        )
-        .await?;
-        Ok(camp)
-    }
-
-    async fn settle_at(&self, player: Uuid, at: DateTime<Utc>) -> Result<(), MilitaryError> {
+    ) -> Result<(), MilitaryError> {
         match self.begin_settled_at(PlayerId::from_uuid(player), at).await {
             Ok(settled) => {
                 settled.transaction.commit().await?;
@@ -1182,14 +1009,6 @@ struct BattleRow {
     plunder: serde_json::Value,
     settlement_fell: bool,
     siege_breaches: i32,
-}
-
-#[derive(Debug, FromRow)]
-struct SiegeRow {
-    id: Uuid,
-    level: i32,
-    siege_breaches: i32,
-    last_breach_at: Option<DateTime<Utc>>,
 }
 
 impl BattleRow {

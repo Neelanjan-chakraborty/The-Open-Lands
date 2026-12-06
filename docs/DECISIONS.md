@@ -112,11 +112,33 @@
 
 **Consequences:** Any request or scheduler tick can advance the world, with no background timers in memory. Battles on different tiles run in parallel; only fights over the same tile queue up. Upkeep and rate changes are exact to the arrival instant because both players are settled there.
 
-## ADR-015: A fallen capital is a setback, not elimination
+## ADR-015: A fallen capital is a setback, not elimination (superseded by ADR-017)
 
 **Decision:** When a capital falls the settlement moves to a surviving tile instead of being deleted, and the player gets time-limited comeback help (protection, supplies, volunteers, production bonus, discounts, one free relocation). Only a player with no land at all loses the settlement row, and they can found a new one.
 
 **Context:** Eliminating a player on the third lost fight punishes the player the game most needs to keep, and cascading deletes would have destroyed their buildings and queue.
 
 **Consequences:** Conquest still costs the defender land, plunder, and a level, but never their whole economy. The bonuses are stored on the player, last a fixed window, and are not renewed by a second fall inside it, so a fallen player cannot farm them. Allies can later offer refuge once alliances exist.
+
+## ADR-016: PostgreSQL stays authoritative; SpacetimeDB sits behind an outbox
+
+**Decision:** All ownership, political, and historical state lives in PostgreSQL. Each change writes a chronicle row and an outbox row in the same transaction; a dispatcher delivers outbox events at least once with backoff to a pluggable sink. SpacetimeDB is not added now.
+
+**Context:** The request assumed an existing SpacetimeDB integration. None exists; Lightyear is only pinned. Adding a second authoritative store would create two sources of truth with no cross-database transactions.
+
+**Consequences:** One source of truth, atomic territorial changes, and a clean seam: a SpacetimeDB mirror implements `OutboxSink` and treats the idempotency key as event identity. Live state fan-out to clients is future work.
+
+## ADR-017: The homeland can never change hands
+
+**Decision:** A homeland (capital plus starting ring) is permanent. It is occupied, never conquered; a database trigger enforces this alongside the service rules. Capital capture, relocation, and the "siege breaches" mechanic are removed. Refuge bonuses are kept and now follow province loss or the end of a homeland occupation.
+
+**Context:** Progress in a persistent world must survive defeat, while the homeland must still take part in conflict.
+
+**Consequences:** Occupation has real costs (disrupted production, one plunder, claims suspended) but is temporary and followed by a shield and a per-attacker cooldown, so it can neither erase nor farm a player. `POST /settlements/me/relocate` now answers `HOMELAND_FIXED`.
+
+## ADR-018: Provinces are lattice clusters; ownership stays per tile
+
+**Decision:** The conquerable unit is a 37-tile hex cluster whose centre lies on a fixed lattice, computed from coordinates. Tiles keep their own owner, buildings and ledger rows; political control (`kingdom_id`) is separate from personal ownership.
+
+**Consequences:** Province lookup needs no stored data and no world-wide load; capture and cession are bulk updates in one transaction; a cession changes the banner without touching a single player's property. Edge provinces may be partial.
 

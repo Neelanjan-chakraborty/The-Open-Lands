@@ -125,6 +125,8 @@ pub fn advance(stocks: &mut [StockState; RESOURCE_COUNT], derived: &Derived, to:
 pub struct OwnedBuilding {
     pub kind: BuildingKind,
     pub level: i32,
+    /// Output in percent: 100 intact, lower while damaged by conquest.
+    pub output_percent: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,7 +164,7 @@ pub fn derive(
         population_cap += def.housing;
         storage += def.storage_bonus;
         if let Some((resource, rate)) = def.produces {
-            gross[resource.index()] += rate;
+            gross[resource.index()] += rate * building.output_percent.clamp(0, 100) / 100;
         }
     }
 
@@ -172,8 +174,8 @@ pub fn derive(
         gross[ResourceKind::Food.index()],
     );
     let multiplier_percent = production_multiplier_percent(happiness);
-    let mut rates =
-        gross.map(|rate| rate * multiplier_percent / 100 * (100 + bonus_percent.max(0)) / 100);
+    let mut rates = gross
+        .map(|rate| rate * multiplier_percent / 100 * (100 + bonus_percent.clamp(-90, 500)) / 100);
     rates[ResourceKind::Food.index()] -= food_upkeep.max(0);
 
     Derived {
@@ -452,7 +454,11 @@ mod tests {
     }
 
     fn building(kind: BuildingKind, level: i32) -> OwnedBuilding {
-        OwnedBuilding { kind, level }
+        OwnedBuilding {
+            kind,
+            level,
+            output_percent: 100,
+        }
     }
 
     #[test]
@@ -538,7 +544,28 @@ mod tests {
         let boosted = derive(&config, 1, &farm, 0, 50);
         assert!(boosted.rates[0] > plain.rates[0]);
         assert_eq!(boosted.capacity, plain.capacity);
-        assert_eq!(derive(&config, 1, &farm, 0, -20).rates, plain.rates);
+        assert!(derive(&config, 1, &farm, 0, -20).rates[0] < plain.rates[0]);
+    }
+
+    #[test]
+    fn damaged_buildings_and_occupation_reduce_output() {
+        let config = EconomyConfig::default();
+        let farm = |output_percent| {
+            [OwnedBuilding {
+                kind: BuildingKind::Farm,
+                level: 1,
+                output_percent,
+            }]
+        };
+        let healthy = derive(&config, 1, &farm(100), 0, 0).rates[0];
+        let damaged = derive(&config, 1, &farm(50), 0, 0).rates[0];
+        let occupied = derive(&config, 1, &farm(100), 0, -50).rates[0];
+        assert!(damaged < healthy && occupied < healthy);
+        assert_eq!(damaged * 2, healthy);
+        assert!(
+            derive(&config, 1, &farm(100), 0, -500).rates[0] > 0,
+            "never zeroed"
+        );
     }
 
     #[test]

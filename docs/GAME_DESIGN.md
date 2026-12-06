@@ -88,6 +88,16 @@ Anti-cheat requirements:
 
 Balance lives in `MilitaryConfig` (`shared/game-config`) and can be overridden through `ECONOMY_CONFIG_PATH` (the `military` key is optional in older files). Combat math is in `tol-core::combat`, routing in `tol-core::pathfinding`, orchestration in `server/world-server/src/military.rs`. See `docs/API.md` for the rules table. Sieges (three breaches within 24 hours topple a capital, which becomes a refugee camp with comeback bonuses; see `docs/API.md`) and hunger desertion (10% per hour while food is empty) are in. Not yet in: alliances and shared vision, merging armies, and real-time battles.
 
+## Land, homelands and kingdoms (Phase -5)
+
+**Principle:** players can lose territory, but never everything they built. Territories can change hands, kingdoms can fall, history remains.
+
+- **Homeland**: capital plus starting ring; permanent. It can be threatened and occupied for a while (production halves, plunder once) but never taken, and every occupation is followed by a recovery shield.
+- **Frontier**: claimed land. Conquered a province at a time through scouting → war → siege → occupation → capture, then administration and recovery. Captured settlements keep their buildings (damaged), their builder and culture.
+- **Kingdoms**: political bodies over provinces. They can found, grow, take vassals, sign treaties, and collapse without deleting any player's homeland, culture or property.
+- **The Chronicle** records founding, claims, wars, sieges, captures, liberations, treaties and collapses as narrated history that is never overwritten.
+- **Comeback**: refuge bonuses, restitution discounts and war exhaustion make losing meaningful but recoverable. Every protection has a clear rule and an expiry, and none is a way to avoid war entirely.
+
 ## Social systems
 
 Phase II and III:
@@ -127,4 +137,4 @@ Not yet implemented:
 - Alliances, chat, leaderboards, and real-time battles.
 - Client authentication, map interaction, and live streaming.
 
-Phases III (economy, buildings) and IV (armies, movement, combat, conquest) are implemented. Phase V adds alliances, chat, leaderboards, and real-time battles.
+Phases III (economy, buildings), IV (armies, movement, combat) and -5 (homelands, provinces, sieges, kingdoms, chronicle) are implemented. Phase V adds chat, leaderboards, and real-time battles on top of this territorial model.

@@ -395,7 +395,7 @@ Shared response `economy` object:
 | `POST /api/v1/buildings` | Queue a build: `{ "kind": "farm", "q": 1, "r": 2 }` → `201 { "item", "economy" }` |
 | `POST /api/v1/buildings/{id}/upgrade` | Queue a building upgrade → `201 { "item", "economy" }` |
 | `POST /api/v1/settlements/me/upgrade` | Queue a settlement upgrade → `201 { "item", "economy" }` |
-| `POST /api/v1/settlements/me/relocate` | Refuge cart: `{ "q": 3, "r": 4 }` moves the capital to another owned, empty tile, once per refuge → `economy`. `409 RELOCATION_UNAVAILABLE` otherwise |
+| `POST /api/v1/settlements/me/relocate` | **Superseded.** A homeland is permanent and fixed, so this always answers `409 HOMELAND_FIXED` (kept for client compatibility) |
 | `GET /api/v1/construction` | Pending queue |
 | `DELETE /api/v1/construction/{id}` | Cancel → `{ "item_id", "refunded", "economy" }` |
 
@@ -407,14 +407,14 @@ Clients send only intents. The server decides arrival times, battle outcomes, lo
 
 Rules:
 
-- Refuge: when a capital falls, the survivors load the cart and keep everything they still own (resources, other tiles, buildings, queued construction, armies). Automatically they: (1) pitch a camp on the owned tile farthest from the danger, preferring empty ground, at one settlement level lower (never below 1); (2) get all their remaining tiles protected for 48 hours; (3) receive a care package (150 food, 150 wood, 100 stone, 100 gold, limited by storage); (4) gain a free "Refugee Guard" of 6 spearmen if army supply allows; and (5) for 7 days enjoy +50% production, 50% cheaper and faster construction, and 50% cheaper land claims. Once during the refuge they can move the capital with `POST /api/v1/settlements/me/relocate`. A player left with no land at all keeps their wealth and armies and can found a new capital, with the same bonuses. A second fall inside an active refuge relocates the camp but does not renew the bonuses. `GET /economy` shows `refuge_until` and `refuge_relocations`. (Allies sheltering refugees arrives with alliances in Phase 5.)
+- Refuge (comeback help): after a real loss (a province captured, or a homeland occupation ending) the player keeps everything they own and receives, once per 7-day window: a care package (150 food, 150 wood, 100 stone, 100 gold, limited by storage), a free "Refugee Guard" of 6 spearmen if army supply allows, +50% production, 50% cheaper and faster construction, and 50% cheaper land claims. A lost province also protects the player's remaining tiles for 48 hours. `GET /economy` shows `refuge_until`.
 - Hunger: the food bill is paid from the stockpile. While the food store is empty and the net rate is negative, 10% of every army (at least one soldier per unit type) deserts each hour, until the bill is covered. Deserters are logged as `army.deserted` events.
 - Units: `spearman` (6 atk / 10 def), `archer` (10 / 5), `cavalry` (14 / 8, twice the speed, 2 supply). Each costs resources and eats food every hour; the food rate shown in the economy is net of army upkeep and may be negative.
 - Supply cap: `12 + 8 × settlement level`, counted across all of a player's armies.
 - Recruits appear at the settlement. Reinforcement only works for an idle army standing on the settlement tile. Both set a short `ready_at` cooldown.
 - Movement: one order per idle, ready army, to a land tile within 12 hexes. Cost uses A\* over deterministic terrain (mountains and swamps are slow, water is impassable); speed is the slowest unit in the army; `arrives_at = now + route time`.
-- Arrival: an unowned or own tile just stations the army. A tile under beginner protection repels it back to idle. Otherwise a battle is fought against the defender's idle armies on that tile, plus free militia and fortification if it is a settlement.
-- Outcome: defender strength gets terrain and fortification bonuses; both sides get seeded ±10% variance (seed = world seed, army, tile, arrival time). The loser is wiped out; the winner loses a share that grows with how close the fight was. A winning attacker plunders 20% of the defender's stockpile (bounded by their free storage; resources are conserved), and captures non-settlement tiles. Capturing destroys the buildings and pending construction on that tile and, in one transaction, releases the old ledger row, appends a `conquest` row, and updates `world_tiles`. A settlement tile is different: each winning attack adds a *breach* (they fade after 24 hours without a new one), and when the third breach lands the capital **falls**. The attacker takes the tile, but the defender is not eliminated; see *Refuge* below. Battle reports carry `settlement_fell` and `siege_breaches`.
+- Arrival: an unowned or own tile stations the army (and records *intel* on that province). Hostile land needs an **active war** with its owner, otherwise the army is repelled; protected land also repels. Otherwise a battle is fought against the owner's idle armies on that tile, plus free militia and fortification on a homeland settlement tile. Enemy armies standing on land that is not theirs can also be fought (this is how an occupier is beaten) when the two sides are at war.
+- Outcome: defender strength gets terrain and fortification bonuses; both sides get seeded ±10% variance (seed = world seed, army, tile, arrival time). The loser is wiped out; the winner loses a share that grows with how close the fight was. A winning attacker plunders 20% of the defender's stockpile (bounded by their free storage; resources are conserved). A battle **never transfers land by itself**: territory only changes hands through the siege lifecycle below. A homeland yields plunder only once per occupation.
 - Winning armies get a battle cooldown before their next order.
 
 | Endpoint | Purpose |
@@ -425,9 +425,58 @@ Rules:
 | `POST /api/v1/armies/{id}/move` | `{ "q": 3, "r": 4 }` → `{ "army" }` with `status: "moving"` and `arrives_at` |
 | `DELETE /api/v1/armies/{id}` | Disband an idle army → `{ "army_id", "economy" }` |
 | `GET /api/v1/battles?limit=20` | Reports where the player attacked or defended |
-| `GET /api/v1/battles/{id}` | One report (all replay inputs, `role`, losses, `plunder`, `tile_captured`) |
+| `GET /api/v1/battles/{id}` | One report (all replay inputs, `role`, losses, `plunder`; `tile_captured` and `settlement_fell` are always false since Phase -5) |
 
 Errors: `404 ARMY_NOT_FOUND`, `404 BATTLE_NOT_FOUND`, `409 ARMY_NOT_IDLE`, `409 ARMY_NOT_READY`, `409 ARMY_NOT_AT_SETTLEMENT`, `409 SUPPLY_EXCEEDED`, `409 TERRITORY_PROTECTED`, `409 INSUFFICIENT_RESOURCES`, `422 INVALID_TROOPS`, `422 INVALID_DESTINATION`, `422 IMPASSABLE`, `422 UNREACHABLE`, `422 SAME_TILE`, `422 VALIDATION_FAILED`.
+
+## Territory: homelands, provinces, sieges, kingdoms
+
+World ownership has three separate layers.
+
+1. **Homeland** (permanent). A player's capital plus the six starting tiles. `tile_class = 'homeland'`. A homeland can be *occupied* for a limited time but **never transferred**; this is enforced by the service and by a database trigger that refuses any owner change.
+2. **Frontier** (contestable). Everything else a player claims. The world is partitioned into **provinces**: hexagonal clusters of 37 tiles (radius 3) whose centres sit on a lattice, so the province of any tile is computed, not stored. Tiles keep their own owner, buildings and history; the province is the unit that is besieged and captured.
+3. **Kingdoms** (political). A kingdom controls provinces and tiles through `kingdom_id` markers. Joining, leaving, collapsing or being ceded to another kingdom changes only those markers: **homeland, tiles, buildings and culture never change**.
+
+Province status: `unclaimed → explored → claimed → settled → contested → under_siege → occupied → captured → liberated / abandoned`, validated by a transition table (illegal jumps are ignored and logged).
+
+**Conquest lifecycle** (server-authoritative; clients only send intents):
+
+1. *Scouting*: an army arriving in or near a province records intel; `POST /provinces/{q}/{r}/scout` does it manually (needs an own army within 5 hexes). Intel stays valid 24 hours.
+2. *Conflict*: a valid **war** (below) lets armies fight on enemy land. A won battle alone only plunders.
+3. *Siege*: `POST /sieges` needs a war, fresh intel, an idle own army in the province, and unprotected targets. Each later *winning* battle in that province adds pressure (it resets after 24 hours without a new win). A war-exhausted defender needs up to +2 extra pressure; it is a modifier, never immunity.
+4. *Occupation*: at 3 pressure the province becomes `occupied` for 24 hours (12 hours for a homeland). The occupier's army must stay. Beating the occupier in battle **liberates** the land.
+5. *Capture* (frontier only): when the occupation ends with the occupier still present, **one transaction** moves the defender's eligible frontier tiles to the captor: ledger rows closed and a `conquest` row appended, buildings **kept but damaged** (50% output until repaired) with the original builder, culture and `captured_from` preserved, pending construction cancelled and fully refunded to the old owner, defending armies withdrawn to their homeland, chronicle and outbox written. A homeland occupation instead ends in `relieved`: nothing changes hands.
+6. *Administration*: a kingdom's ruler can name a governor for a province it controls.
+7. *Recovery*: the loser gets the refuge package, a 72-hour **restitution window** (50% cheaper claims in the lost province), and war exhaustion that raises the price of further conquest.
+
+Homeland rules: while occupied, production is 50% lower and claims inside are suspended; buildings stay. After an occupation a **12-hour shield** blocks any new homeland occupation, and the same attacker must wait **48 hours** for that homeland. Beginner protection still applies.
+
+Wars: a war lasts 24 hours (a battle in the last 6 hours extends it once to 48), then both sides share a 24-hour truce. A side is a kingdom (declared by its ruler) or a lone player. Limits: 2 concurrent wars per player, a 40-hex range, a 4× power-ratio guard against bullying, accounts at least 24 hours old, and no wars between a vassal and its overlord or inside a kingdom.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/v1/homeland` | Homeland tiles, shield, current occupation |
+| `GET /api/v1/provinces?q=&r=&radius=` | Materialized provinces near a tile (map streaming) |
+| `GET /api/v1/provinces/{q}/{r}` | One province by centre tile: status, controller, kingdom, governor, restitution, owners, active siege |
+| `POST /api/v1/provinces/{q}/{r}/scout` | Record intel (`204`) |
+| `POST /api/v1/territory/abandon` | `{ "q", "r" }` give up a frontier tile with no buildings or construction |
+| `POST /api/v1/sieges` | `{ "q", "r", "kind": "province"\|"homeland", "target_player_id"? }` → `201` siege |
+| `GET /api/v1/sieges` | Sieges involving the player |
+| `GET /api/v1/chronicle?player_id=&q=&r=&before=&limit=` | The world's history, newest first, with narrated entries |
+| `POST /api/v1/wars` / `GET /api/v1/wars` | Declare war on a player (`{ "target_player_id" }`) / list |
+| `POST /api/v1/kingdoms` | `{ "name" }` found a kingdom |
+| `GET /api/v1/kingdoms/me`, `GET /api/v1/kingdoms/{id}` | Kingdom, members, overlord, vassals |
+| `POST /api/v1/kingdoms/me/invite` | Ruler invites `{ "player_id" }` |
+| `POST /api/v1/kingdoms/invites/{kingdom_id}/accept` | Accept an invitation |
+| `POST /api/v1/kingdoms/me/leave`, `/independence` | Leave (a ruler hands over the crown) |
+| `POST /api/v1/kingdoms/me/governors` | Ruler appoints `{ "player_id", "province"? }` |
+| `POST /api/v1/kingdoms/me/vassalage/break` | A vassal throws off its overlord |
+| `POST /api/v1/treaties`, `GET /api/v1/treaties` | Propose `{ "war_id", "terms" }` / list. Terms: `{"kind":"white_peace"}`, `{"kind":"cession","from":"proposer","provinces":[[q,r]]}`, `{"kind":"vassalage","vassal":"target","tribute_percent":10}` |
+| `POST /api/v1/treaties/{id}/accept`, `/decline` | Answered by the other side's ruler; everything is re-validated at acceptance |
+
+Treaty safety: both rulers must consent, only during an active war; cession moves *political* control only, never a province holding a homeland, at most a third of the ceder's provinces and not twice within 24 hours; tribute is capped at 30%; offers expire after 24 hours; a collapsed kingdom voids its treaties. A kingdom collapses after 24 hours below two members.
+
+Errors (stable codes): `HOMELAND_FIXED`, `HOMELAND_TILE`, `HOMELAND_SHIELDED`, `HOMELAND_COOLDOWN`, `NO_WAR`, `NO_INTEL`, `NO_ARMY_PRESENT`, `ALREADY_UNDER_SIEGE`, `NOTHING_TO_SIEGE`, `AMBIGUOUS_TARGET`, `SAME_KINGDOM`, `TERRITORY_PROTECTED`, `UNDER_OCCUPATION`, `TILE_IN_USE`, `INVALID_PROVINCE`, `NAME_TAKEN`, `NAME_INVALID`, `ALREADY_IN_KINGDOM`, `NOT_IN_KINGDOM`, `NOT_RULER`, `ACCOUNT_TOO_NEW`, `KINGDOM_FULL`, `NO_INVITE`, `TRUCE_ACTIVE`, `TOO_MANY_WARS`, `TOO_FAR`, `UNFAIR_WAR`, `VASSALAGE`, `WAR_NOT_ACTIVE`, `TREATY_NOT_PENDING`, `NOT_TREATY_TARGET`, `INVALID_TREATY`, `CESSION_COOLDOWN`.
 
 ## Terrain codes
 

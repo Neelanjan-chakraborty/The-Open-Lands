@@ -139,7 +139,7 @@ The player's capital. Phase 2 allows one settlement per player.
 | `tile_id` BIGINT FK UNIQUE | The settlement tile |
 | `name` TEXT | 1–32 characters after protocol validation |
 | `level` INTEGER | Starts at 1; `CHECK (level <= 10)`; raised by settlement upgrades |
-| `siege_breaches`, `last_breach_at` | Winning attacks against the capital and when the last one landed; reset after the decay window. When the capital falls the row survives and moves to a surviving owned tile (level −1, breaches reset); it is deleted only if the player has no land left |
+| `siege_breaches`, `last_breach_at` | **Deprecated** since Phase -5 (capitals are no longer conquered); kept for history, never written |
 | `founded_at` TIMESTAMPTZ | Founding time |
 
 Founding also grants and protects the surrounding claimable tiles and inserts their ledger rows.
@@ -186,9 +186,9 @@ Pending, completed, and cancelled construction items. `cost` stores the charged 
 | `started_at`, `completes_at` | Database-clock timestamps |
 | `status` TEXT | `pending`, `completed`, `cancelled` |
 
-### `players` refuge columns
+### `players` refuge and shield columns
 
-`refuge_until` (end of comeback bonuses) and `refuge_relocations` (cart moves left, 0 or 1), set when a capital falls. They live on the player so they also cover a player who has no settlement yet.
+`refuge_until` (end of comeback bonuses; granted after a province loss or a homeland occupation), `refuge_relocations` (always 0 since Phase -5) and `homeland_shield_until` (no new homeland occupation before this instant).
 
 ### `armies`
 
@@ -213,7 +213,29 @@ Every economy command (and `claim_tile`) takes locks in one order: `player_resou
 
 Military locking: per-tile battle advisory lock (`battle:{world}:{q}:{r}`; an arrival waits for any older arrival on the same tile). Battles that share a player also queue on that player's resources, so only fights between unrelated players run truly in parallel → `player_resources` rows of both players, sorted by player → army rows → tile rows. Economy commands take resources first, so the two never form a cycle.
 
-Audit events: `settlement.fell`, `settlement.relocated`, `army.deserted`, `army.recruited`, `army.reinforced`, `army.moved`, `army.arrived`, `army.repelled`, `army.disbanded`, `battle.resolved`, `territory.conquered`, `building.demolished`, `economy.collected`, `building.queued`, `building.completed`, `building.upgrade_queued`, `settlement.upgrade_queued`, `settlement.upgraded`, `construction.cancelled`.
+Audit events: `refuge.granted`, `army.deserted`, `army.recruited`, `army.reinforced`, `army.moved`, `army.arrived`, `army.repelled`, `army.disbanded`, `battle.resolved`, `territory.conquered`, `building.demolished`, `economy.collected`, `building.queued`, `building.completed`, `building.upgrade_queued`, `settlement.upgrade_queued`, `settlement.upgraded`, `construction.cancelled`.
+
+### Territory model (migrations 0009–0011)
+
+| Table / column | Notes |
+| --- | --- |
+| `world_tiles.tile_class` | `frontier` or `homeland`. A trigger (`protect_homeland`) rejects any change of `owner_player_id` or of the class on a homeland tile |
+| `provinces` | `(world_id, center_q, center_r)` unique; created lazily. Province membership of a tile is computed (`tol-core::province`), never stored; a province is the tiles within hex distance 3 of its centre |
+| `province_state` | status, `controller_player_id`, `kingdom_id`, `governor_player_id`, `previous_controller_player_id`, `restitution_player_id/until`, `version` |
+| `province_intel` | `(player_id, province_id)` → `scouted_at`, snapshot |
+| `sieges` | one active (`siege`/`occupied`) row per `(province, defender)` (partial unique index); `pressure`, `occupation_ends_at`, `plundered`, optimistic `version`. Statuses: `siege, occupied, captured, relieved, liberated, lifted` |
+| `kingdoms`, `kingdom_members`, `kingdom_invites`, `vassalages` | Political layer; collapsing deletes members and clears `kingdom_id` markers but touches no personal data |
+| `wars` | A side is a kingdom or a single player; `war_side_has(...)` resolves membership. `ends_at`, `extended`, `truce_until`, `ended_early_at` |
+| `treaties` | `white_peace`, `cession`, `vassalage`; one pending per `(war, kind)` |
+| `buildings.builder_player_id`, `culture`, `condition`, `captured_from`, `captured_at` | Attribution that survives conquest |
+| `chronicle` | **Append-only** (trigger blocks edits and deletes; foreign-key cascades are allowed). `event_id` is a deterministic idempotency key (UUID v5 of the event key) so a replayed transition cannot record twice. `narrative` is a server template |
+| `outbox` | Written in the same transaction as every chronicle event; `idempotency_key` unique; at-least-once delivery with backoff to a pluggable sink. This is the seam for a future SpacetimeDB mirror |
+
+**Source of truth.** PostgreSQL is authoritative for everything, live and historical. SpacetimeDB is *not* part of this repository; mirrors consume the outbox and must treat the idempotency key as the event identity. Clients never write to either store.
+
+**Integrity.** Every ownership change is one transaction (ledger, `world_tiles`, `province_state`, buildings, chronicle, outbox). Transitions are guarded by `WHERE status = $expected` (and `version`), so concurrent or replayed completions do nothing twice. `WorldService::reconcile` (also run by the scheduler) restores missing ledger rows, releases stale ones, clears orphaned province controllers and logs a `reconciled` chronicle entry for each repair.
+
+**Rollback.** Migrations are forward-only; `database/rollbacks/0011_down.sql` … `0009_down.sql` undo them in descending order (see `database/rollbacks/README.md`). Rolling back discards the chronicle.
 
 ## Read patterns
 

@@ -30,6 +30,10 @@ pub enum AppError {
     #[error(transparent)]
     Military(#[from] tol_world::MilitaryError),
     #[error(transparent)]
+    Conquest(#[from] tol_world::ConquestError),
+    #[error(transparent)]
+    Kingdom(#[from] tol_world::KingdomError),
+    #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
 
@@ -88,6 +92,9 @@ impl AppError {
                 tol_world::TerritoryError::InsufficientGold => {
                     (StatusCode::CONFLICT, "INSUFFICIENT_GOLD")
                 }
+                tol_world::TerritoryError::UnderOccupation => {
+                    (StatusCode::CONFLICT, "UNDER_OCCUPATION")
+                }
                 tol_world::TerritoryError::World(tol_world::WorldError::ChunkOutOfBounds {
                     ..
                 }) => (StatusCode::BAD_REQUEST, "CHUNK_OUT_OF_BOUNDS"),
@@ -100,6 +107,8 @@ impl AppError {
             },
             Self::Economy(error) => economy_status(error),
             Self::Military(error) => military_status(error),
+            Self::Conquest(error) => conquest_status(error),
+            Self::Kingdom(error) => kingdom_status(error),
             Self::World(_) | Self::Internal(_) => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR")
             }
@@ -135,6 +144,21 @@ impl AppError {
                 ) => "an internal error occurred".to_string(),
                 other => other.to_string(),
             },
+            Self::Conquest(error) => match error {
+                tol_world::ConquestError::Database(_) | tol_world::ConquestError::Corrupt(_) => {
+                    "an internal error occurred".to_string()
+                }
+                tol_world::ConquestError::Economy(
+                    tol_world::EconomyError::Database(_) | tol_world::EconomyError::Corrupt(_),
+                ) => "an internal error occurred".to_string(),
+                other => other.to_string(),
+            },
+            Self::Kingdom(error) => match error {
+                tol_world::KingdomError::Database(_) | tol_world::KingdomError::Corrupt(_) => {
+                    "an internal error occurred".to_string()
+                }
+                other => other.to_string(),
+            },
             Self::Internal(_) => "an internal error occurred".to_string(),
         }
     }
@@ -151,6 +175,7 @@ fn economy_status(error: &tol_world::EconomyError) -> (StatusCode, &'static str)
         EconomyError::Water => (StatusCode::UNPROCESSABLE_ENTITY, "WATER_TILE"),
         EconomyError::TileOccupied => (StatusCode::CONFLICT, "TILE_OCCUPIED"),
         EconomyError::BuildingNotFound => (StatusCode::NOT_FOUND, "BUILDING_NOT_FOUND"),
+        EconomyError::HomelandFixed => (StatusCode::CONFLICT, "HOMELAND_FIXED"),
         EconomyError::RelocationUnavailable => (StatusCode::CONFLICT, "RELOCATION_UNAVAILABLE"),
         EconomyError::BuildingBusy => (StatusCode::CONFLICT, "BUILDING_BUSY"),
         EconomyError::AlreadyQueued => (StatusCode::CONFLICT, "ALREADY_QUEUED"),
@@ -177,11 +202,77 @@ fn economy_status(error: &tol_world::EconomyError) -> (StatusCode, &'static str)
     }
 }
 
+fn conquest_status(error: &tol_world::ConquestError) -> (StatusCode, &'static str) {
+    use tol_world::ConquestError as E;
+
+    match error {
+        E::Economy(inner) => economy_status(inner),
+        E::NoSettlement => (StatusCode::NOT_FOUND, "SETTLEMENT_NOT_FOUND"),
+        E::InvalidProvince => (StatusCode::UNPROCESSABLE_ENTITY, "INVALID_PROVINCE"),
+        E::OutOfBounds => (StatusCode::BAD_REQUEST, "TILE_OUT_OF_BOUNDS"),
+        E::NothingToSiege => (StatusCode::UNPROCESSABLE_ENTITY, "NOTHING_TO_SIEGE"),
+        E::AmbiguousTarget => (StatusCode::UNPROCESSABLE_ENTITY, "AMBIGUOUS_TARGET"),
+        E::SameKingdom => (StatusCode::CONFLICT, "SAME_KINGDOM"),
+        E::NoWar => (StatusCode::CONFLICT, "NO_WAR"),
+        E::NoIntel => (StatusCode::CONFLICT, "NO_INTEL"),
+        E::NoArmyPresent => (StatusCode::CONFLICT, "NO_ARMY_PRESENT"),
+        E::TargetProtected => (StatusCode::CONFLICT, "TERRITORY_PROTECTED"),
+        E::HomelandShielded => (StatusCode::CONFLICT, "HOMELAND_SHIELDED"),
+        E::HomelandCooldown => (StatusCode::CONFLICT, "HOMELAND_COOLDOWN"),
+        E::AlreadyUnderSiege => (StatusCode::CONFLICT, "ALREADY_UNDER_SIEGE"),
+        E::TileNotOwned => (StatusCode::FORBIDDEN, "TILE_NOT_OWNED"),
+        E::HomelandTile => (StatusCode::CONFLICT, "HOMELAND_TILE"),
+        E::TileInUse => (StatusCode::CONFLICT, "TILE_IN_USE"),
+        E::SettlementTile => (StatusCode::CONFLICT, "SETTLEMENT_TILE"),
+        E::ProvinceNotFound => (StatusCode::NOT_FOUND, "PROVINCE_NOT_FOUND"),
+        E::SiegeNotFound => (StatusCode::NOT_FOUND, "SIEGE_NOT_FOUND"),
+        E::Database(_) | E::Corrupt(_) => (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR"),
+    }
+}
+
+fn kingdom_status(error: &tol_world::KingdomError) -> (StatusCode, &'static str) {
+    use tol_world::KingdomError as E;
+
+    match error {
+        E::NoSettlement => (StatusCode::NOT_FOUND, "SETTLEMENT_NOT_FOUND"),
+        E::AlreadyInKingdom => (StatusCode::CONFLICT, "ALREADY_IN_KINGDOM"),
+        E::NotInKingdom => (StatusCode::CONFLICT, "NOT_IN_KINGDOM"),
+        E::NotRuler => (StatusCode::FORBIDDEN, "NOT_RULER"),
+        E::NameInvalid => (StatusCode::UNPROCESSABLE_ENTITY, "NAME_INVALID"),
+        E::NameTaken => (StatusCode::CONFLICT, "NAME_TAKEN"),
+        E::AccountTooNew => (StatusCode::FORBIDDEN, "ACCOUNT_TOO_NEW"),
+        E::KingdomFull => (StatusCode::CONFLICT, "KINGDOM_FULL"),
+        E::NoInvite => (StatusCode::NOT_FOUND, "NO_INVITE"),
+        E::PlayerNotFound => (StatusCode::NOT_FOUND, "PLAYER_NOT_FOUND"),
+        E::PlayerUnavailable => (StatusCode::CONFLICT, "PLAYER_UNAVAILABLE"),
+        E::SelfTarget => (StatusCode::UNPROCESSABLE_ENTITY, "SELF_TARGET"),
+        E::KingdomNotFound => (StatusCode::NOT_FOUND, "KINGDOM_NOT_FOUND"),
+        E::TruceActive => (StatusCode::CONFLICT, "TRUCE_ACTIVE"),
+        E::TooManyWars => (StatusCode::CONFLICT, "TOO_MANY_WARS"),
+        E::TooFar => (StatusCode::UNPROCESSABLE_ENTITY, "TOO_FAR"),
+        E::Unfair => (StatusCode::CONFLICT, "UNFAIR_WAR"),
+        E::TargetProtected => (StatusCode::CONFLICT, "TERRITORY_PROTECTED"),
+        E::Vassalage => (StatusCode::CONFLICT, "VASSALAGE"),
+        E::WarNotFound => (StatusCode::NOT_FOUND, "WAR_NOT_FOUND"),
+        E::WarNotActive => (StatusCode::CONFLICT, "WAR_NOT_ACTIVE"),
+        E::TreatyNotFound => (StatusCode::NOT_FOUND, "TREATY_NOT_FOUND"),
+        E::TreatyNotPending => (StatusCode::CONFLICT, "TREATY_NOT_PENDING"),
+        E::NotTreatyTarget => (StatusCode::FORBIDDEN, "NOT_TREATY_TARGET"),
+        E::InvalidTreaty(_) => (StatusCode::UNPROCESSABLE_ENTITY, "INVALID_TREATY"),
+        E::CessionCooldown => (StatusCode::CONFLICT, "CESSION_COOLDOWN"),
+        E::ProvinceNotFound => (StatusCode::NOT_FOUND, "PROVINCE_NOT_FOUND"),
+        E::Collapsed => (StatusCode::CONFLICT, "KINGDOM_COLLAPSED"),
+        E::Database(_) | E::Corrupt(_) => (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR"),
+    }
+}
+
 fn military_status(error: &tol_world::MilitaryError) -> (StatusCode, &'static str) {
     use tol_world::MilitaryError;
 
     match error {
         MilitaryError::Economy(inner) => economy_status(inner),
+        MilitaryError::Conquest(inner) => conquest_status(inner),
+        MilitaryError::NoWar => (StatusCode::CONFLICT, "NO_WAR"),
         MilitaryError::ArmyNotFound => (StatusCode::NOT_FOUND, "ARMY_NOT_FOUND"),
         MilitaryError::BattleNotFound => (StatusCode::NOT_FOUND, "BATTLE_NOT_FOUND"),
         MilitaryError::ArmyNotIdle => (StatusCode::CONFLICT, "ARMY_NOT_IDLE"),
@@ -223,6 +314,18 @@ impl IntoResponse for AppError {
         ) = &self
         {
             tracing::error!(error = ?error, "military failure");
+        }
+        if let Self::Conquest(
+            error @ (tol_world::ConquestError::Database(_) | tol_world::ConquestError::Corrupt(_)),
+        ) = &self
+        {
+            tracing::error!(error = ?error, "conquest failure");
+        }
+        if let Self::Kingdom(
+            error @ (tol_world::KingdomError::Database(_) | tol_world::KingdomError::Corrupt(_)),
+        ) = &self
+        {
+            tracing::error!(error = ?error, "kingdom failure");
         }
         if let Self::Territory(error @ tol_world::TerritoryError::Database(_)) = &self {
             tracing::error!(error = ?error, "territory database failure");

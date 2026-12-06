@@ -4,19 +4,29 @@
 //! world terrain. Terrain is deterministic from the world seed, so chunk
 //! materialization is idempotent and safe to retry.
 
+mod chronicle;
 mod clock;
 mod economy;
 mod error;
+mod kingdom;
 mod military;
+mod outbox;
 mod record;
 mod service;
+mod territory;
 
+pub use chronicle::ChronicleRow;
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use economy::{CancelOutcome, CollectOutcome, CommandOutcome, EconomySnapshot, StockView};
-pub use error::{EconomyError, MilitaryError, TerritoryError, WorldError};
+pub use error::{
+    ConquestError, EconomyError, KingdomError, MilitaryError, TerritoryError, WorldError,
+};
+pub use kingdom::{KingdomView, MemberView, TreatyRow, WarRow};
 pub use military::RecruitOutcome;
+pub use outbox::{DispatchReport, LogSink, OutboxSink};
 pub use record::WorldRecord;
 pub use service::{ClaimOutcome, FoundSettlementOutcome, WorldService};
+pub use territory::{HomelandView, ProvinceView, ReconcileReport, SiegeRow};
 
 use sqlx::PgPool;
 use tol_config::WorldConfig;

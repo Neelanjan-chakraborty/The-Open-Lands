@@ -389,6 +389,133 @@ impl RefugeConfig {
     }
 }
 
+/// Conquest, occupation, homeland, war and kingdom rules. All data-driven.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TerritoryConfig {
+    /// Winning battles in a province needed before occupation starts.
+    pub pressure_threshold: i32,
+    pub pressure_decay_seconds: i64,
+    /// Extra pressure needed per this many points of the defender's war exhaustion.
+    pub exhaustion_per_extra_pressure: i32,
+    pub max_extra_pressure: i32,
+    pub occupation_hours: i64,
+    pub homeland_occupation_hours: i64,
+    /// Nobody can occupy a homeland again for this long after an occupation ends.
+    pub homeland_shield_hours: i64,
+    /// The same attacker cannot occupy the same homeland again within this window.
+    pub homeland_pair_cooldown_hours: i64,
+    pub homeland_production_penalty_percent: i64,
+    pub intel_valid_hours: i64,
+    pub restitution_hours: i64,
+    pub restitution_discount_percent: i64,
+    /// Output of a damaged building, in percent.
+    pub damaged_output_percent: i64,
+    pub repair_cost_percent: i64,
+    pub war_hours: i64,
+    pub war_extended_hours: i64,
+    pub war_extension_window_hours: i64,
+    pub war_truce_hours: i64,
+    pub max_concurrent_wars: i64,
+    pub war_power_ratio_cap: i64,
+    pub war_power_floor: i64,
+    pub war_range: i32,
+    pub exhaustion_per_province_lost: i32,
+    pub exhaustion_per_battle_lost: i32,
+    pub exhaustion_decay_per_hour: i32,
+    pub kingdom_min_members: i64,
+    pub kingdom_collapse_grace_hours: i64,
+    pub kingdom_max_members: i64,
+    pub invite_hours: i64,
+    pub treaty_hours: i64,
+    pub min_account_age_hours: i64,
+    /// A single treaty may cede at most this share of the ceder's provinces.
+    pub cession_max_percent: i64,
+    pub cession_cooldown_hours: i64,
+    pub max_tribute_percent: i64,
+}
+
+impl Default for TerritoryConfig {
+    fn default() -> Self {
+        Self {
+            pressure_threshold: 3,
+            pressure_decay_seconds: 24 * 3_600,
+            exhaustion_per_extra_pressure: 40,
+            max_extra_pressure: 2,
+            occupation_hours: 24,
+            homeland_occupation_hours: 12,
+            homeland_shield_hours: 12,
+            homeland_pair_cooldown_hours: 48,
+            homeland_production_penalty_percent: 50,
+            intel_valid_hours: 24,
+            restitution_hours: 72,
+            restitution_discount_percent: 50,
+            damaged_output_percent: 50,
+            repair_cost_percent: 50,
+            war_hours: 24,
+            war_extended_hours: 48,
+            war_extension_window_hours: 6,
+            war_truce_hours: 24,
+            max_concurrent_wars: 2,
+            war_power_ratio_cap: 4,
+            war_power_floor: 200,
+            war_range: 40,
+            exhaustion_per_province_lost: 30,
+            exhaustion_per_battle_lost: 5,
+            exhaustion_decay_per_hour: 2,
+            kingdom_min_members: 2,
+            kingdom_collapse_grace_hours: 24,
+            kingdom_max_members: 20,
+            invite_hours: 48,
+            treaty_hours: 24,
+            min_account_age_hours: 24,
+            cession_max_percent: 34,
+            cession_cooldown_hours: 24,
+            max_tribute_percent: 30,
+        }
+    }
+}
+
+impl TerritoryConfig {
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let positive = [
+            i64::from(self.pressure_threshold),
+            self.pressure_decay_seconds,
+            self.occupation_hours,
+            self.homeland_occupation_hours,
+            self.war_hours,
+            self.war_extended_hours,
+            self.restitution_hours,
+            self.max_concurrent_wars,
+            self.war_power_ratio_cap,
+            i64::from(self.war_range),
+            self.kingdom_min_members,
+            self.kingdom_max_members,
+            i64::from(self.exhaustion_per_extra_pressure),
+        ];
+        let percents = [
+            self.homeland_production_penalty_percent,
+            self.restitution_discount_percent,
+            self.damaged_output_percent,
+            self.repair_cost_percent,
+            self.cession_max_percent,
+            self.max_tribute_percent,
+        ];
+        if positive.iter().any(|value| *value <= 0)
+            || percents.iter().any(|value| !(0..=100).contains(value))
+            || self.war_extended_hours < self.war_hours
+            || self.kingdom_max_members < self.kingdom_min_members
+            || self.homeland_shield_hours < 0
+            || self.homeland_pair_cooldown_hours < 0
+        {
+            return Err(ConfigError::InvalidEconomy(
+                "territory configuration has invalid values".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EconomyConfig {
     pub starting_resources: ResourceInventory,
@@ -403,6 +530,8 @@ pub struct EconomyConfig {
     pub military: MilitaryConfig,
     #[serde(default)]
     pub refuge: RefugeConfig,
+    #[serde(default)]
+    pub territory: TerritoryConfig,
 }
 
 fn building_levels(
@@ -521,6 +650,7 @@ impl Default for EconomyConfig {
             cancel_refund_percent: 50,
             military: MilitaryConfig::default(),
             refuge: RefugeConfig::default(),
+            territory: TerritoryConfig::default(),
         }
     }
 }
@@ -601,6 +731,7 @@ impl EconomyConfig {
         }
         self.military.validate()?;
         self.refuge.validate()?;
+        self.territory.validate()?;
         if self.settlement_levels.is_empty() || self.settlement_levels.len() > 10 {
             return Err(ConfigError::InvalidEconomy(
                 "settlement_levels must define between 1 and 10 levels".to_string(),

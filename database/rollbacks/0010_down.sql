@@ -1,0 +1,7 @@
+DROP TABLE IF EXISTS treaties;
+DROP TABLE IF EXISTS wars;
+DROP TABLE IF EXISTS vassalages;
+DROP TABLE IF EXISTS kingdom_invites;
+DROP TABLE IF EXISTS kingdom_members;
+DROP TABLE IF EXISTS kingdoms;
+DROP FUNCTION IF EXISTS war_side_has(UUID, UUID, UUID);

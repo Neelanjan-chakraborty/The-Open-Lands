@@ -8,7 +8,10 @@ pub mod combat;
 pub mod economy;
 pub mod hex;
 pub mod pathfinding;
+pub mod province;
+pub mod realtime;
 pub mod rules;
+pub mod territory;
 pub mod worldgen;
 
 pub use hex::{chunk_of, chunk_tiles, distance, from_offset, neighbors, to_offset};

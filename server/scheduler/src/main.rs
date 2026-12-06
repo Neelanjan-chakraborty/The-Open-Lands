@@ -3,7 +3,7 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use tol_config::{EconomyConfig, WorldConfig};
-use tol_world::{WorldService, ensure_world};
+use tol_world::{LogSink, WorldService, ensure_world};
 use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
 
@@ -62,6 +62,11 @@ struct TickStats {
     pruned_events: u64,
     completed_players: usize,
     resolved_arrivals: usize,
+    sieges_completed: usize,
+    kingdoms_collapsed: usize,
+    repairs: usize,
+    outbox_delivered: usize,
+    outbox_failed: usize,
 }
 
 #[tokio::main]
@@ -114,6 +119,11 @@ async fn main() -> anyhow::Result<()> {
             pruned_events = stats.pruned_events,
             completed_players = stats.completed_players,
             resolved_arrivals = stats.resolved_arrivals,
+            sieges_completed = stats.sieges_completed,
+            kingdoms_collapsed = stats.kingdoms_collapsed,
+            repairs = stats.repairs,
+            outbox_delivered = stats.outbox_delivered,
+            outbox_failed = stats.outbox_failed,
             "single scheduler tick complete"
         );
         return Ok(());
@@ -139,9 +149,29 @@ async fn main() -> anyhow::Result<()> {
                         pruned_events = stats.pruned_events,
                         completed_players = stats.completed_players,
                         resolved_arrivals = stats.resolved_arrivals,
+                        sieges_completed = stats.sieges_completed,
+                        kingdoms_collapsed = stats.kingdoms_collapsed,
+                        repairs = stats.repairs,
+                        outbox_delivered = stats.outbox_delivered,
+                        outbox_failed = stats.outbox_failed,
+            sieges_completed = stats.sieges_completed,
+            kingdoms_collapsed = stats.kingdoms_collapsed,
+            repairs = stats.repairs,
+            outbox_delivered = stats.outbox_delivered,
+            outbox_failed = stats.outbox_failed,
             resolved_arrivals = stats.resolved_arrivals,
+            sieges_completed = stats.sieges_completed,
+            kingdoms_collapsed = stats.kingdoms_collapsed,
+            repairs = stats.repairs,
+            outbox_delivered = stats.outbox_delivered,
+            outbox_failed = stats.outbox_failed,
             completed_players = stats.completed_players,
             resolved_arrivals = stats.resolved_arrivals,
+            sieges_completed = stats.sieges_completed,
+            kingdoms_collapsed = stats.kingdoms_collapsed,
+            repairs = stats.repairs,
+            outbox_delivered = stats.outbox_delivered,
+            outbox_failed = stats.outbox_failed,
                         "scheduler tick complete"
                     ),
                     Err(error) => tracing::error!(error = ?error, "scheduler tick failed"),
@@ -214,6 +244,25 @@ async fn tick(
         .await
         .context("failed to resolve army arrivals")?;
 
+    let sieges_completed = service
+        .complete_due_sieges()
+        .await
+        .context("failed to complete sieges")?;
+    let kingdoms_collapsed = service
+        .maintain_kingdoms()
+        .await
+        .context("failed to maintain kingdoms")?;
+    let repairs = service
+        .reconcile()
+        .await
+        .context("failed to reconcile ownership")?
+        .repairs
+        .len();
+    let dispatched = service
+        .dispatch_outbox(&LogSink, 200)
+        .await
+        .context("failed to dispatch the outbox")?;
+
     Ok(TickStats {
         expired_protections,
         materialized_chunks,
@@ -223,6 +272,11 @@ async fn tick(
         pruned_events,
         completed_players,
         resolved_arrivals,
+        sieges_completed,
+        kingdoms_collapsed,
+        repairs,
+        outbox_delivered: dispatched.delivered,
+        outbox_failed: dispatched.failed,
     })
 }
 

@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use tol_model::{Building, BuildingId, BuildingKind, QueueItem, QueueItemId, QueueKind};
+use tol_model::{Building, BuildingId, BuildingKind, PlayerId, QueueItem, QueueItemId, QueueKind};
 
 use crate::territory::ResourceStockDto;
 
@@ -12,6 +12,13 @@ pub struct BuildingDto {
     pub q: i32,
     pub r: i32,
     pub created_at: DateTime<Utc>,
+    /// Who originally built it and in which culture; kept across conquest.
+    pub builder_player_id: Option<PlayerId>,
+    pub culture: Option<String>,
+    /// Produces less until repaired (set when a province changes hands).
+    pub damaged: bool,
+    pub captured_from: Option<PlayerId>,
+    pub captured_at: Option<DateTime<Utc>>,
 }
 
 impl From<Building> for BuildingDto {
@@ -23,6 +30,11 @@ impl From<Building> for BuildingDto {
             q: building.q,
             r: building.r,
             created_at: building.created_at,
+            builder_player_id: building.builder_player_id,
+            culture: building.culture,
+            damaged: building.damaged,
+            captured_from: building.captured_from,
+            captured_at: building.captured_at,
         }
     }
 }

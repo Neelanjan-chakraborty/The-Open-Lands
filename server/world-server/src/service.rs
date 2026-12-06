@@ -386,6 +386,26 @@ impl WorldService {
             .await?;
         }
 
+        for tile in &granted_tiles {
+            sqlx::query("UPDATE world_tiles SET tile_class = 'homeland' WHERE id = $1")
+                .bind(tile.id)
+                .execute(&mut *transaction)
+                .await?;
+        }
+        let mut seen_provinces = HashSet::new();
+        let mut noted = vec![coord];
+        noted.extend(
+            granted_tiles
+                .iter()
+                .map(|tile| AxialCoord::new(tile.q, tile.r)),
+        );
+        for tile in noted {
+            if seen_provinces.insert(tol_core::province::province_of(tile)) {
+                self.note_claim(&mut transaction, tile, player_id.as_uuid(), true)
+                    .await?;
+            }
+        }
+
         sqlx::query(
             r#"
             INSERT INTO game_events (world_id, player_id, event_type, payload)
@@ -498,9 +518,40 @@ impl WorldService {
             return Err(TerritoryError::NoSupplyConnection);
         }
 
+        let center = tol_core::province::province_of(coord);
+        let (occupied,): (bool,) = sqlx::query_as(
+            "SELECT EXISTS (SELECT 1 FROM sieges s JOIN provinces p ON p.id = s.province_id \
+             WHERE s.defender_player_id = $1 AND s.status = 'occupied' \
+               AND p.world_id = $2 AND p.center_q = $3 AND p.center_r = $4)",
+        )
+        .bind(player_id.as_uuid())
+        .bind(self.world.id)
+        .bind(center.q)
+        .bind(center.r)
+        .fetch_one(&mut *transaction)
+        .await?;
+        if occupied {
+            return Err(TerritoryError::UnderOccupation);
+        }
         let mut cost = rules::claim_cost((distance - 1).max(0));
         if in_refuge {
             cost = cost * (100 - self.economy().refuge.discount_percent) / 100;
+        }
+        let restitution: Option<(Option<Uuid>, Option<DateTime<Utc>>)> = sqlx::query_as(
+            "SELECT ps.restitution_player_id, ps.restitution_until FROM province_state ps \
+             JOIN provinces p ON p.id = ps.province_id \
+             WHERE p.world_id = $1 AND p.center_q = $2 AND p.center_r = $3",
+        )
+        .bind(self.world.id)
+        .bind(center.q)
+        .bind(center.r)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        if let Some((Some(who), Some(until))) = restitution
+            && who == player_id.as_uuid()
+            && until > self.now()
+        {
+            cost = cost * (100 - self.economy().territory.restitution_discount_percent) / 100;
         }
         let gold_remaining: Option<(i64,)> = sqlx::query_as(
             r#"
@@ -543,6 +594,9 @@ impl WorldService {
         .bind(player_id.as_uuid())
         .execute(&mut *transaction)
         .await?;
+
+        self.note_claim(&mut transaction, coord, player_id.as_uuid(), false)
+            .await?;
 
         sqlx::query(
             r#"

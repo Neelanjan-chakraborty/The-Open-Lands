@@ -23,6 +23,7 @@ pub mod military;
 pub mod player;
 pub mod territory;
 pub mod world;
+pub mod world_state;
 
 pub fn router(state: AppState) -> Router {
     let governor_config = GovernorConfigBuilder::default()
@@ -76,6 +77,44 @@ fn api_routes() -> Router<AppState> {
         .route("/armies/{id}/move", post(military::move_army))
         .route("/battles", get(military::battles))
         .route("/battles/{id}", get(military::battle))
+        .route("/homeland", get(world_state::homeland))
+        .route("/provinces", get(world_state::provinces))
+        .route("/provinces/{q}/{r}", get(world_state::province))
+        .route("/provinces/{q}/{r}/scout", post(world_state::scout))
+        .route("/territory/abandon", post(world_state::abandon))
+        .route(
+            "/sieges",
+            get(world_state::sieges).post(world_state::start_siege),
+        )
+        .route("/chronicle", get(world_state::chronicle))
+        .route("/kingdoms", post(world_state::create_kingdom))
+        .route("/kingdoms/me", get(world_state::my_kingdom))
+        .route("/kingdoms/me/invite", post(world_state::invite))
+        .route("/kingdoms/me/leave", post(world_state::leave))
+        .route("/kingdoms/me/independence", post(world_state::independence))
+        .route(
+            "/kingdoms/me/governors",
+            post(world_state::appoint_governor),
+        )
+        .route(
+            "/kingdoms/me/vassalage/break",
+            post(world_state::break_vassalage),
+        )
+        .route(
+            "/kingdoms/invites/{id}/accept",
+            post(world_state::accept_invite),
+        )
+        .route("/kingdoms/{id}", get(world_state::kingdom))
+        .route(
+            "/wars",
+            get(world_state::wars).post(world_state::declare_war),
+        )
+        .route(
+            "/treaties",
+            get(world_state::treaties).post(world_state::propose_treaty),
+        )
+        .route("/treaties/{id}/accept", post(world_state::accept_treaty))
+        .route("/treaties/{id}/decline", post(world_state::decline_treaty))
         .route("/territory", get(territory::territory))
         .route("/territory/claims", post(territory::claim_tile))
         .route("/world", get(world::world_info))

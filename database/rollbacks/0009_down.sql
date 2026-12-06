@@ -1,0 +1,12 @@
+DROP TABLE IF EXISTS outbox;
+DROP TRIGGER IF EXISTS chronicle_no_update ON chronicle;
+DROP TABLE IF EXISTS chronicle;
+DROP FUNCTION IF EXISTS chronicle_is_append_only();
+DROP TABLE IF EXISTS province_intel;
+DROP TABLE IF EXISTS province_state;
+DROP TABLE IF EXISTS provinces;
+ALTER TABLE players DROP COLUMN IF EXISTS homeland_shield_until;
+DROP TRIGGER IF EXISTS world_tiles_protect_homeland ON world_tiles;
+DROP FUNCTION IF EXISTS protect_homeland();
+DROP INDEX IF EXISTS world_tiles_class_idx;
+ALTER TABLE world_tiles DROP COLUMN IF EXISTS tile_class;
