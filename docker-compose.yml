@@ -30,6 +30,20 @@ services:
       timeout: 5s
       retries: 20
 
+  # Optional live-state mirror (docs/SPACETIMEDB.md). Start with:
+  #   docker compose --profile spacetime up -d spacetimedb
+  spacetimedb:
+    image: clockworklabs/spacetime:latest
+    profiles: ["spacetime"]
+    user: root # named volumes are root-owned; development only
+    restart: unless-stopped
+    entrypoint: ["/opt/spacetime/spacetimedb-cli"]
+    command: ["start", "--data-dir", "/stdb", "--listen-addr", "0.0.0.0:3000"]
+    ports:
+      - "${SPACETIMEDB_PORT:-3000}:3000"
+    volumes:
+      - spacetimedb-data:/stdb
+
   api:
     build:
       context: .
@@ -78,5 +92,6 @@ services:
 
 volumes:
   postgres-data:
+  spacetimedb-data:
   caddy-data:
   caddy-config:

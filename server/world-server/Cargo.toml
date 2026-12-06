@@ -18,6 +18,10 @@ tol-config.workspace = true
 tol-core.workspace = true
 tol-model.workspace = true
 
+sha2 = "0.10"
+hex = "0.4"
+ureq = { version = "3", features = ["json"] }
+
 tokio = { workspace = true, features = ["sync", "time", "rt"] }
 
 [dev-dependencies]

@@ -111,7 +111,9 @@ async fn send(socket: &mut Socket, text: &str) {
         .unwrap();
 }
 
-async fn boot() -> Option<(sqlx::PgPool, Arc<ManualClock>, WorldService, SocketAddr)> {
+async fn boot(
+    mirror: Option<tol_api::config::MirrorLink>,
+) -> Option<(sqlx::PgPool, Arc<ManualClock>, WorldService, SocketAddr)> {
     let url = std::env::var("DATABASE_URL").ok()?;
     let pool = PgPoolOptions::new()
         .max_connections(24)
@@ -148,6 +150,7 @@ async fn boot() -> Option<(sqlx::PgPool, Arc<ManualClock>, WorldService, SocketA
         rate_limit_per_second: 1_000,
         rate_limit_burst: 1_000,
         log_json: false,
+        mirror,
     };
     let app = tol_api::app(AppState::new(
         pool.clone(),
@@ -170,7 +173,7 @@ async fn boot() -> Option<(sqlx::PgPool, Arc<ManualClock>, WorldService, SocketA
 
 #[tokio::test]
 async fn real_clients_play_a_live_battle_over_websockets() {
-    let Some((pool, clock, service, addr)) = boot().await else {
+    let Some((pool, clock, service, addr)) = boot(None).await else {
         eprintln!("DATABASE_URL not set; skipping");
         return;
     };
@@ -362,7 +365,7 @@ async fn real_clients_play_a_live_battle_over_websockets() {
 /// Many simultaneous sockets, a reconnect storm, and delivery latency.
 #[tokio::test]
 async fn many_clients_stay_in_sync_through_a_reconnect_storm() {
-    let Some((pool, clock, service, addr)) = boot().await else {
+    let Some((pool, clock, service, addr)) = boot(None).await else {
         eprintln!("DATABASE_URL not set; skipping");
         return;
     };
@@ -485,4 +488,97 @@ async fn many_clients_stay_in_sync_through_a_reconnect_storm() {
         p95 < Duration::from_secs(2),
         "delivery stays fast under load"
     );
+}
+
+/// The API's signed link is accepted by the real SpacetimeDB module, and a
+/// forged or expired one is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_link_token_is_accepted_by_the_real_mirror_module() {
+    let (Ok(url), Ok(db), Ok(owner), Ok(secret)) = (
+        std::env::var("STDB_URL"),
+        std::env::var("STDB_DB"),
+        std::env::var("STDB_OWNER_TOKEN"),
+        std::env::var("STDB_LINK_SECRET"),
+    ) else {
+        eprintln!("STDB_* not set; skipping");
+        return;
+    };
+    assert!(db.contains("test"));
+    let mirror = tol_api::config::MirrorLink {
+        secret: secret.clone(),
+        public_url: url.clone(),
+        database: db.clone(),
+        ttl: Duration::from_secs(300),
+    };
+    let Some((pool, clock, service, addr)) = boot(Some(mirror)).await else {
+        return;
+    };
+    let player = add_player(&pool, &service, &clock).await;
+
+    let http = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .build()
+        .new_agent();
+    let mut response = http
+        .post(&format!("http://{addr}/api/v1/mirror/link"))
+        .header("Authorization", &format!("Bearer {}", player.token))
+        .send("")
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let link: tol_protocol::MirrorLinkResponse = response.body_mut().read_json().unwrap();
+    assert_eq!(link.player_id, player.id.as_uuid());
+    assert_eq!(link.database, db);
+    let mut anonymous = http
+        .post(&format!("http://{addr}/api/v1/mirror/link"))
+        .send("")
+        .unwrap();
+    assert_eq!(anonymous.status(), 401, "linking needs a signed-in player");
+    let _ = anonymous.body_mut().read_to_string();
+
+    let call = |player_id: &str, expires: i64, mac: &str| {
+        let mut response = http
+            .post(&format!("{url}/v1/database/{db}/call/link_identity"))
+            .header("Content-Type", "application/json")
+            .send(serde_json::json!([player_id, expires, mac]).to_string())
+            .unwrap();
+        (
+            response.status().as_u16(),
+            response.body_mut().read_to_string().unwrap_or_default(),
+        )
+    };
+    let (status, body) = call(&link.player_id.to_string(), link.expires_unix, &link.mac);
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = call(
+        &link.player_id.to_string(),
+        link.expires_unix,
+        &"00".repeat(32),
+    );
+    assert_ne!(status, 200);
+    assert!(body.contains("rejected"), "{body}");
+    let (status, body) = call(
+        &link.player_id.to_string(),
+        link.expires_unix + 1,
+        &link.mac,
+    );
+    assert_ne!(
+        status, 200,
+        "a signature does not transfer to another expiry: {body}"
+    );
+    let stale = chrono::Utc::now().timestamp() - 10;
+    let mac = tol_api::mirror::link_mac(&secret, &link.player_id.to_string(), stale);
+    let (status, body) = call(&link.player_id.to_string(), stale, &mac);
+    assert_ne!(status, 200);
+    assert!(body.contains("expired"), "{body}");
+
+    // The accepted link really was recorded against the caller's identity.
+    let mut rows = http
+        .post(&format!("{url}/v1/database/{db}/sql"))
+        .header("Authorization", &format!("Bearer {owner}"))
+        .send(format!(
+            "SELECT player_id FROM identity_link WHERE player_id = '{}'",
+            link.player_id
+        ))
+        .unwrap();
+    let rows: serde_json::Value = rows.body_mut().read_json().unwrap();
+    assert_eq!(rows[0]["rows"].as_array().unwrap().len(), 1);
 }

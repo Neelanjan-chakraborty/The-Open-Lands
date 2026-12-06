@@ -263,6 +263,14 @@ Escrow is plain accounting on `player_resources` under the usual sorted row lock
 
 Outposts need no table: they are `buildings` rows of kind 6 (the extracted resource comes from the tile row). **Lock order** is unchanged; tribute and escrow never lock two players' resources in one transaction (tribute is debited in the vassal's settle and credited in the overlord's), so they cannot deadlock with battles.
 
+### Mirror tables (migration 0016)
+
+`mirror_<entity>` views (player, settlement, tile, province, kingdom, member, alliance, building, army, resource, grant) define the canonical row mirrored to SpacetimeDB. `mirror_emit()` AFTER triggers on the source tables insert `state.<entity>` rows into `outbox` in the same transaction (`player_resources` has no trigger). `sync_checkpoint(world_id, entity)` stores the last reconciliation and the verified outbox position (`entity = '_outbox'`); `sync_audit` is the append-only audit trail of findings and repairs. Verified up/down on a copy of the development database with row counts unchanged.
+
+### Migration 0015 rollback and backfill (verified on a copy of the dev database)
+
+`0015_down.sql` conserves value (held claims return to stock; total 4,600,997 before and after) and drops the seven 0015 tables, leaving `battles` intact. It is **lossy** for data that exists only in those tables: ally-defender rows, kingdom/war snapshots, the tribute ledger, policies and their log, vision/defence grants. Re-applying 0015 rebuilds `battle_participants` only from `battles` (two rows per battle), so the copy went from 1,592 rows to 1,606 (803 battles × 2): the difference is rows the live code never wrote for some battles, and the rebuild cannot recreate ally-defender or snapshot columns. Take a backup before applying or rolling back 0015, and do not treat a rollback-then-reapply as a no-op.
+
 ## Read patterns
 
 - One chunk: lookup `world_chunks` existence, then select tiles by `(world_id, chunk_x, chunk_y)` ordered by `q, r`.

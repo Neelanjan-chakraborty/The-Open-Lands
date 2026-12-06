@@ -1,0 +1,20 @@
+[package]
+name = "tol-mirror"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "SpacetimeDB module mirroring The Open Lands' live state (PostgreSQL stays authoritative)."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+spacetimedb = "2.17"
+serde_json = "1"
+log = "0.4"
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
+
+# Not part of the game workspace: it targets wasm32 and has its own lockfile.
+[workspace]

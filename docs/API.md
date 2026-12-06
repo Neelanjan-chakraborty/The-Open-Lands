@@ -493,6 +493,10 @@ Only the ruler changes policies. A change is logged immediately and becomes acti
 
 Scoring caps wins against the same opponent at 3 per day. The 7-day `GET /leaderboards/combat` board is unchanged.
 
+## Live-state mirror (optional)
+
+`POST /api/v1/mirror/link` (signed-in player) returns `{url, database, player_id, expires_unix, mac}` so a client can connect to the SpacetimeDB mirror and call its `link_identity` reducer; `404` unless `SPACETIMEDB_ENABLED=true`. The mirror is read-only for clients; every game intent still uses this REST API and the battle WebSocket. See `docs/SPACETIMEDB.md`.
+
 ## Chat
 
 | Endpoint | Purpose |

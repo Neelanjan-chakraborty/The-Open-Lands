@@ -1,4 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+mod live;
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -26,7 +28,9 @@ pub fn main() {
             }),
             ..default()
         }))
+        .add_plugins(live::LivePlugin)
         .add_systems(Startup, setup)
+        .add_systems(Update, (live::hud, tint_owned_tiles))
         .run();
 }
 
@@ -50,6 +54,7 @@ fn setup(
         chunk_size: 16,
     };
 
+    let mut layout = TileLayout::default();
     let coords = hex::spiral(WORLD_CENTER, BACKDROP_RADIUS);
     let pixels = coords
         .iter()
@@ -71,9 +76,88 @@ fn setup(
             MeshMaterial2d(material.clone()),
             Transform::from_xyz(x - center_x, y - center_y, 0.0),
         ));
+        layout.0.insert(
+            (coord.q, coord.r),
+            Vec3::new(x - center_x, y - center_y, 1.0),
+        );
     }
 
+    commands.insert_resource(Overlays {
+        mesh: meshes.add(build_hex_mesh(HEX_SIZE * 0.6)),
+        mine: materials.add(ColorMaterial::from_color(Color::srgba(
+            0.95, 0.80, 0.25, 0.85,
+        ))),
+        other: materials.add(ColorMaterial::from_color(Color::srgba(
+            0.80, 0.30, 0.30, 0.75,
+        ))),
+        spawned: HashMap::new(),
+    });
+    commands.insert_resource(layout);
     spawn_title(&mut commands);
+}
+
+/// Screen position of each backdrop tile, so live ownership can be drawn on it.
+#[derive(Resource, Default)]
+struct TileLayout(HashMap<(i32, i32), Vec3>);
+
+#[derive(Resource)]
+struct Overlays {
+    mesh: Handle<Mesh>,
+    mine: Handle<ColorMaterial>,
+    other: Handle<ColorMaterial>,
+    spawned: HashMap<(i32, i32), (Entity, bool)>,
+}
+
+/// Mark tiles somebody holds (gold: where I have a building, red: others),
+/// following the live mirror as it changes.
+fn tint_owned_tiles(
+    state: Res<live::LiveState>,
+    layout: Option<Res<TileLayout>>,
+    overlays: Option<ResMut<Overlays>>,
+    mut commands: Commands,
+) {
+    let (Some(layout), Some(mut overlays)) = (layout, overlays) else {
+        return;
+    };
+    let wanted: HashMap<(i32, i32), bool> = state
+        .current
+        .tiles
+        .iter()
+        .map(|tile| ((tile.q, tile.r), tile.mine))
+        .collect();
+    let stale: Vec<(i32, i32)> = overlays
+        .spawned
+        .iter()
+        .filter(|(key, (_, mine))| wanted.get(key) != Some(mine))
+        .map(|(key, _)| *key)
+        .collect();
+    for key in stale {
+        if let Some((entity, _)) = overlays.spawned.remove(&key) {
+            commands.entity(entity).despawn();
+        }
+    }
+    let present: HashSet<(i32, i32)> = overlays.spawned.keys().copied().collect();
+    for (key, mine) in wanted {
+        if present.contains(&key) {
+            continue;
+        }
+        let Some(at) = layout.0.get(&key) else {
+            continue;
+        };
+        let material = if mine {
+            overlays.mine.clone()
+        } else {
+            overlays.other.clone()
+        };
+        let entity = commands
+            .spawn((
+                Mesh2d(overlays.mesh.clone()),
+                MeshMaterial2d(material),
+                Transform::from_translation(*at),
+            ))
+            .id();
+        overlays.spawned.insert(key, (entity, mine));
+    }
 }
 
 fn build_hex_mesh(size: f32) -> Mesh {
@@ -138,6 +222,21 @@ fn spawn_title(commands: &mut Commands) {
         Node {
             position_type: PositionType::Absolute,
             top: Val::Percent(16.0),
+            width: Val::Percent(100.0),
+            justify_content: JustifyContent::Center,
+            ..default()
+        },
+    ));
+
+    commands.spawn((
+        live::LiveHud,
+        Text::new("live state off"),
+        TextFont::from_font_size(14.0),
+        TextColor(Color::srgb(0.85, 0.85, 0.70)),
+        TextLayout::justify(Justify::Center),
+        Node {
+            position_type: PositionType::Absolute,
+            bottom: Val::Percent(12.0),
             width: Val::Percent(100.0),
             justify_content: JustifyContent::Center,
             ..default()

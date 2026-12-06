@@ -12,6 +12,7 @@ mod history;
 mod kingdom;
 mod live;
 mod military;
+mod mirror;
 mod outbox;
 mod policy;
 mod record;
@@ -33,12 +34,13 @@ pub use history::{HistoryRow, LifetimeStats, Period, RankRow, Scope, WarSideRow}
 pub use kingdom::{KingdomView, MemberView, TreatyRow, WarRow};
 pub use live::{LiveRegistry, LiveView, PresenceGuard};
 pub use military::RecruitOutcome;
+pub use mirror::{Discrepancy, ENTITIES, Mirror, MirrorReport, ReconcileError, canonical, digest};
 pub use outbox::{DispatchReport, LogSink, OutboxSink};
 pub use policy::{PolicyLogRow, PolicyView};
 pub use record::WorldRecord;
 pub use service::{ClaimOutcome, FoundSettlementOutcome, WorldService};
 pub use social::{AllianceProposalRow, AllianceRow, Board, ChatRow, ChatTarget, LeaderboardEntry};
-pub use spacetime::{SpacetimeConfig, SpacetimeSink, Transport};
+pub use spacetime::{HttpTransport, SpacetimeConfig, SpacetimeSink, Transport, event_args};
 pub use territory::{HomelandView, ProvinceView, ReconcileReport, SiegeRow};
 pub use tribute::TributeRow;
 pub use vision::{

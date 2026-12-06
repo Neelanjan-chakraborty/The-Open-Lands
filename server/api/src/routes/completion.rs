@@ -427,3 +427,26 @@ pub async fn war_report(
             .collect(),
     }))
 }
+
+/// Let the signed-in player link a SpacetimeDB identity to themselves. 404
+/// unless the mirror is enabled.
+pub async fn mirror_link(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<tol_protocol::MirrorLinkResponse>, AppError> {
+    let Some(mirror) = state.config.mirror.as_ref() else {
+        return Err(AppError::NotFound(
+            "the live-state mirror is not enabled".to_string(),
+        ));
+    };
+    let expires_unix =
+        chrono::Utc::now().timestamp() + i64::try_from(mirror.ttl.as_secs()).unwrap_or(300);
+    let player = user.player_id.as_uuid();
+    Ok(Json(tol_protocol::MirrorLinkResponse {
+        url: mirror.public_url.clone(),
+        database: mirror.database.clone(),
+        player_id: player,
+        expires_unix,
+        mac: crate::mirror::link_mac(&mirror.secret, &player.to_string(), expires_unix),
+    }))
+}

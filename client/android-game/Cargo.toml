@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+build = "build.rs"
 
 [lib]
 name = "the_open_lands"
@@ -20,3 +21,4 @@ tol-config.workspace = true
 tol-core.workspace = true
 tol-model.workspace = true
 tol-protocol.workspace = true
+tol-stdb-client = { path = "../../spacetime/tol-stdb-client" }

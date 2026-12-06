@@ -31,3 +31,7 @@ client/android-game/android/app/src/main/jniLibs/**/*.so
 
 # Logs
 *.log
+
+# SpacetimeDB owner token and build output
+.spacetime/
+spacetime/*/target/

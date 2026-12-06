@@ -2,10 +2,13 @@
 //! single reducer, `apply_outbox_event(topic, idempotency_key, payload_json)`,
 //! over SpacetimeDB's HTTP API.
 //!
-//! PostgreSQL stays authoritative; the module on the SpacetimeDB side must
-//! treat the idempotency key as the identity of an event (see
-//! `docs/SPACETIMEDB.md`). The sink is off unless explicitly enabled, and the
-//! HTTP transport is injected so the mapping is testable without a server.
+//! PostgreSQL stays authoritative; the module treats the idempotency key as
+//! the identity of an event (see `docs/SPACETIMEDB.md`). The sink is off
+//! unless explicitly enabled. An event is acknowledged in the outbox only when
+//! the reducer returned success, so a failure of any kind (network, timeout,
+//! rejection) leaves it queued for a retry.
+
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -39,18 +42,86 @@ impl SpacetimeConfig {
     }
 
     #[must_use]
-    pub fn reducer_url(&self) -> String {
+    pub fn reducer_url(&self, reducer: &str) -> String {
         format!(
-            "{}/v1/database/{}/call/apply_outbox_event",
+            "{}/v1/database/{}/call/{reducer}",
             self.base_url, self.database
         )
     }
+
+    #[must_use]
+    pub fn sql_url(&self) -> String {
+        format!("{}/v1/database/{}/sql", self.base_url, self.database)
+    }
 }
 
-/// One HTTP POST with a JSON body; implemented by the binary that owns the
-/// HTTP client.
+/// HTTP to the SpacetimeDB server; injected so the mapping is testable and so
+/// the binary decides timeouts.
 pub trait Transport: Send + Sync {
+    /// POST a JSON body (a reducer call). `Err` carries the server's message.
     fn post(&self, url: &str, bearer: Option<&str>, body: &Value) -> Result<(), String>;
+
+    /// POST a SQL text and return the parsed JSON response.
+    fn sql(&self, _url: &str, _bearer: Option<&str>, _query: &str) -> Result<Value, String> {
+        Err("sql is not supported by this transport".into())
+    }
+}
+
+/// A blocking HTTP transport with a hard timeout.
+pub struct HttpTransport {
+    agent: ureq::Agent,
+}
+
+impl HttpTransport {
+    #[must_use]
+    pub fn new(timeout: Duration) -> Self {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(timeout))
+            .http_status_as_error(false)
+            .build()
+            .into();
+        Self { agent }
+    }
+}
+
+fn read_error(response: &mut ureq::http::Response<ureq::Body>) -> String {
+    let status = response.status();
+    let body = response.body_mut().read_to_string().unwrap_or_default();
+    format!("{status}: {}", body.trim())
+}
+
+impl Transport for HttpTransport {
+    fn post(&self, url: &str, bearer: Option<&str>, body: &Value) -> Result<(), String> {
+        let mut request = self.agent.post(url);
+        if let Some(token) = bearer {
+            request = request.header("Authorization", &format!("Bearer {token}"));
+        }
+        let mut response = request
+            .header("Content-Type", "application/json")
+            .send(body.to_string())
+            .map_err(|error| error.to_string())?;
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            Err(read_error(&mut response))
+        }
+    }
+
+    fn sql(&self, url: &str, bearer: Option<&str>, query: &str) -> Result<Value, String> {
+        let mut request = self.agent.post(url);
+        if let Some(token) = bearer {
+            request = request.header("Authorization", &format!("Bearer {token}"));
+        }
+        let mut response = request.send(query).map_err(|error| error.to_string())?;
+        if response.status().is_success() {
+            response
+                .body_mut()
+                .read_json::<Value>()
+                .map_err(|error| error.to_string())
+        } else {
+            Err(read_error(&mut response))
+        }
+    }
 }
 
 pub struct SpacetimeSink<T: Transport> {
@@ -64,14 +135,18 @@ impl<T: Transport> SpacetimeSink<T> {
     }
 }
 
+/// A reducer's arguments are a positional JSON array.
+#[must_use]
+pub fn event_args(topic: &str, idempotency_key: &str, payload: &Value) -> Value {
+    json!([topic, idempotency_key, payload.to_string()])
+}
+
 impl<T: Transport> OutboxSink for SpacetimeSink<T> {
     fn deliver(&self, topic: &str, idempotency_key: &str, payload: &Value) -> Result<(), String> {
-        // A reducer's arguments are a positional JSON array.
-        let args = json!([topic, idempotency_key, payload.to_string()]);
         self.transport.post(
-            &self.config.reducer_url(),
+            &self.config.reducer_url("apply_outbox_event"),
             self.config.token.as_deref(),
-            &args,
+            &event_args(topic, idempotency_key, payload),
         )
     }
 }

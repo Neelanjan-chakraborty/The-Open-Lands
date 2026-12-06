@@ -4,7 +4,8 @@ use anyhow::{Context, bail};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use tol_config::{EconomyConfig, WorldConfig};
 use tol_world::{
-    LogSink, OutboxSink, SpacetimeConfig, SpacetimeSink, Transport, WorldService, ensure_world,
+    HttpTransport, LogSink, Mirror, OutboxSink, SpacetimeConfig, SpacetimeSink, WorldService,
+    ensure_world,
 };
 use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
@@ -269,6 +270,31 @@ async fn tick(
         .await
         .context("failed to dispatch the outbox")?;
 
+    // Optional: compare PostgreSQL with the mirror (and repair, if enabled).
+    // Runs at most once per `SPACETIMEDB_RECONCILE_EVERY_SECONDS`.
+    if let Some(config) = SpacetimeConfig::from_env()
+        && std::env::var("SPACETIMEDB_RECONCILE").as_deref() == Ok("true")
+        && reconcile_due()
+    {
+        let repair = std::env::var("SPACETIMEDB_REPAIR").as_deref() == Ok("true");
+        let mirror = Mirror::new(
+            config,
+            HttpTransport::new(std::time::Duration::from_secs(10)),
+        );
+        match service.reconcile_mirror(&mirror, repair).await {
+            Ok(report) => tracing::info!(
+                run = %report.run_id,
+                discrepancies = report.discrepancies.len(),
+                repaired = report.repaired,
+                repair_failed = report.repair_failed,
+                repair,
+                "mirror reconciliation finished"
+            ),
+            // A mirror outage must not stop the game's own maintenance.
+            Err(error) => tracing::warn!(%error, "mirror reconciliation failed"),
+        }
+    }
+
     Ok(TickStats {
         expired_protections,
         materialized_chunks,
@@ -309,34 +335,33 @@ where
     }
 }
 
-struct HttpTransport;
-
-impl Transport for HttpTransport {
-    fn post(
-        &self,
-        url: &str,
-        bearer: Option<&str>,
-        body: &serde_json::Value,
-    ) -> Result<(), String> {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(std::time::Duration::from_secs(5)))
-            .build()
-            .into();
-        let mut request = agent.post(url);
-        if let Some(token) = bearer {
-            request = request.header("Authorization", &format!("Bearer {token}"));
-        }
-        request
-            .send_json(body)
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+/// Rate limit for reconciliation (a full comparison reads every mirrored row).
+fn reconcile_due() -> bool {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    static LAST: AtomicI64 = AtomicI64::new(0);
+    let every: i64 = std::env::var("SPACETIMEDB_RECONCILE_EVERY_SECONDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(300);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+    let last = LAST.load(Ordering::Relaxed);
+    if now - last >= every {
+        LAST.store(now, Ordering::Relaxed);
+        true
+    } else {
+        false
     }
 }
 
 /// The SpacetimeDB mirror when `SPACETIMEDB_ENABLED=true`, otherwise a log sink.
 fn sink() -> Box<dyn OutboxSink> {
     match SpacetimeConfig::from_env() {
-        Some(config) => Box::new(SpacetimeSink::new(config, HttpTransport)),
+        Some(config) => Box::new(SpacetimeSink::new(
+            config,
+            HttpTransport::new(std::time::Duration::from_secs(5)),
+        )),
         None => Box::new(LogSink),
     }
 }

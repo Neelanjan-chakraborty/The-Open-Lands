@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "client/android-game",
+    "spacetime/tol-stdb-client",
     "server/api",
     "server/world-server",
     "server/scheduler",

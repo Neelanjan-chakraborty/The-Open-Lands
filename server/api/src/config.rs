@@ -18,6 +18,37 @@ pub struct AppConfig {
     pub rate_limit_per_second: u64,
     pub rate_limit_burst: u32,
     pub log_json: bool,
+    /// Present only when the SpacetimeDB mirror is enabled for clients.
+    pub mirror: Option<MirrorLink>,
+}
+
+/// What the API needs to let a signed-in player link a SpacetimeDB identity.
+#[derive(Debug, Clone)]
+pub struct MirrorLink {
+    pub secret: String,
+    /// The URL clients connect to (may differ from the server-side URL).
+    pub public_url: String,
+    pub database: String,
+    pub ttl: Duration,
+}
+
+impl MirrorLink {
+    fn from_env() -> anyhow::Result<Option<Self>> {
+        if env::var("SPACETIMEDB_ENABLED").as_deref() != Ok("true") {
+            return Ok(None);
+        }
+        let secret = required("SPACETIMEDB_LINK_SECRET")?;
+        if secret.len() < 32 {
+            bail!("SPACETIMEDB_LINK_SECRET must be at least 32 bytes");
+        }
+        let url = required("SPACETIMEDB_URL")?;
+        Ok(Some(Self {
+            secret,
+            public_url: env::var("SPACETIMEDB_PUBLIC_URL").unwrap_or(url),
+            database: required("SPACETIMEDB_DATABASE")?,
+            ttl: Duration::from_secs(parse_env("SPACETIMEDB_LINK_TTL_SECONDS", 300_i64)? as u64),
+        }))
+    }
 }
 
 impl AppConfig {
@@ -79,6 +110,7 @@ impl AppConfig {
             rate_limit_per_second: parse_env("RATE_LIMIT_PER_SECOND", 20_u64)?,
             rate_limit_burst: parse_env("RATE_LIMIT_BURST", 40_u32)?,
             log_json: parse_env("LOG_JSON", false)?,
+            mirror: MirrorLink::from_env()?,
         })
     }
 

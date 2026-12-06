@@ -41,6 +41,20 @@ pub struct LiveClientMessage {
     pub action: Action,
 }
 
+// -------------------------------------------------------- live-state mirror
+
+/// Returned by `POST /mirror/link`: everything a client needs to connect to
+/// the SpacetimeDB mirror and prove which player it is. The signature is only
+/// valid for `player_id` until `expires_unix`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MirrorLinkResponse {
+    pub url: String,
+    pub database: String,
+    pub player_id: Uuid,
+    pub expires_unix: i64,
+    pub mac: String,
+}
+
 // ------------------------------------------------------------------ vision
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]

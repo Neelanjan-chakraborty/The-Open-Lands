@@ -114,3 +114,17 @@ The desktop binary calls the library entry point, which carries `#[bevy_main]` f
 ## Release builds
 
 Release signing is intentionally not configured. Add a keystore through local Gradle properties or environment variables, configure a `release` signing config, and never commit keystores or passwords. Keep `minifyEnabled false` until ProGuard rules are validated against the JNI and GameActivity surface.
+
+## Live state (SpacetimeDB mirror)
+
+`tol-client` depends on `spacetime/tol-stdb-client`. For a build that connects, export the dev values before `cargo ndk` (see `docs/SPACETIMEDB.md`):
+
+```sh
+read P E M <<< "$(python3 scripts/stdb-device-driver.py link <player-uuid>)"
+export TOL_LIVE_URL=http://<mac-lan-ip>:3000 TOL_LIVE_DB=tol-mirror-test \
+       TOL_LIVE_PLAYER=$P TOL_LIVE_EXPIRES=$E TOL_LIVE_MAC=$M
+```
+
+Without them the app builds and shows "live state off". The manifest requires `INTERNET`.
+
+These values are a development credential compiled into the binary. A release build (`--release`) with `TOL_LIVE_MAC` set **fails** (`client/android-game/build.rs`) unless you also export `TOL_LIVE_ALLOW_DEV=1`; use that only for local device tests, never for a build you distribute. The built `.so` and APK are git-ignored.

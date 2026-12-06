@@ -109,6 +109,7 @@ fn api_routes() -> Router<AppState> {
         .route("/kingdoms/{id}/combat", get(completion::kingdom_history))
         .route("/wars/{id}/report", get(completion::war_report))
         .route("/vision", get(completion::vision))
+        .route("/mirror/link", post(completion::mirror_link))
         .route("/alliances/{id}/vision", post(completion::set_vision))
         .route("/alliances/{id}/defence", post(completion::set_defence))
         .route(

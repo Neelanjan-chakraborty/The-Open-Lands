@@ -34,6 +34,16 @@ tol-model.workspace = true
 tol-protocol.workspace = true
 tol-world.workspace = true
 
+[dependencies.hmac]
+version = "0.12"
+
+[dependencies.sha2]
+version = "0.10"
+
+[dependencies.hex]
+version = "0.4"
+
 [dev-dependencies]
 tokio-tungstenite = "0.28"
 futures-util = "0.3"
+ureq = { version = "3", features = ["json"] }

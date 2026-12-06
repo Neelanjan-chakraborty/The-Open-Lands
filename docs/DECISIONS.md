@@ -182,11 +182,11 @@
 
 **Consequences:** New policies and building variants are small additions; ownership, conquest and attribution rules apply to outposts for free.
 
-## ADR-025: SpacetimeDB is an optional outbox mirror
+## ADR-025: SpacetimeDB is a verified, disposable mirror fed by the outbox
 
-**Decision:** PostgreSQL stays authoritative. `SpacetimeSink` (an `OutboxSink`) forwards each event to one idempotent reducer, enabled only by `SPACETIMEDB_ENABLED=true`. See `docs/SPACETIMEDB.md`.
+**Decision:** PostgreSQL stays authoritative. State changes write outbox events in the same transaction (triggers); the scheduler delivers them to one admin-only, idempotent, version-checked reducer on a real SpacetimeDB 2.17 module; reconciliation compares and repairs without ever overwriting newer mirror state. Clients subscribe read-only; private data is exposed through per-player views after an HMAC-signed identity link issued by the API. See `docs/SPACETIMEDB.md`.
 
-**Consequences:** Nothing in the rules or WebSocket changes; a mirror outage only delays delivery. Real-server integration and client subscriptions are future work.
+**Consequences:** No distributed transaction is needed and no second authority exists. The mirror can be rebuilt at any time. Real-server tests found and fixed: reducer calls need an explicit JSON content type, SpacetimeDB SQL has no `IN`, a missing chronicle kind would have been rejected forever (now guarded by a test), and trigger lookups must be scoped by world. Android on-device validation is outstanding.
 
 ## ADR-026: Combat records are summary-public, detail-private
 
