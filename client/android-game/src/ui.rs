@@ -452,6 +452,12 @@ fn pointer(
             let Ok(point) = cam.viewport_to_world_2d(cam_t, end) else {
                 return;
             };
+            // A tap on the map closes an open drawer or the minimap, and does nothing else.
+            if modes.sidebar.open.is_some() || modes.map.0 {
+                modes.sidebar.open = None;
+                modes.map.0 = false;
+                return;
+            }
             modes.sel_prop.0 = None;
             // A tap on a builder picks it.
             if modes.placing.0.is_none()
@@ -506,8 +512,28 @@ fn pointer(
                 }
             }
             let tile = hex::pixel_to_hex(point.x, point.y / GROUND_Y, HEX_SIZE);
-            selected.0 = worldgen::generate_tile(&world.config, tile).map(|_| (tile.q, tile.r));
-            if selected.0.is_none() {
+            let tapped = worldgen::generate_tile(&world.config, tile).map(|_| (tile.q, tile.r));
+            // Placing: tapping the chosen tile again puts the building down (same as "Place here").
+            if let (Some(kind), Some(at)) = (modes.placing.0, tapped)
+                && selected.0 == Some(at)
+                && placement::first_block(&evaluate(kind, at, &modes.session.state, &world, None))
+                    .is_none()
+            {
+                modes.placing.0 = None;
+                api.send(Command::Build {
+                    kind,
+                    q: at.0,
+                    r: at.1,
+                });
+                return;
+            }
+            // Otherwise tapping the selected tile again puts its card away.
+            selected.0 = if tapped.is_some() && tapped == selected.0 && modes.placing.0.is_none() {
+                None
+            } else {
+                tapped
+            };
+            if tapped.is_none() {
                 modes.placing.0 = None;
             }
         }
@@ -767,6 +793,8 @@ fn spawn_panel_root(commands: &mut Commands) -> Entity {
         .spawn((
             PanelRoot,
             HudRect,
+            crate::hud::Scrollable,
+            ScrollPosition::default(),
             Node {
                 position_type: PositionType::Absolute,
                 right: Val::Px(10.0),
@@ -776,6 +804,7 @@ fn spawn_panel_root(commands: &mut Commands) -> Entity {
                 padding: UiRect::all(Val::Px(10.0)),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(6.0),
+                overflow: Overflow::scroll_y(),
                 ..default()
             },
             BackgroundColor(PANEL_BG),
@@ -993,7 +1022,12 @@ fn rebuild_panel(
                     Val::Percent(48.0),
                 );
             });
-            text_line(p, "Tap another tile to move it.", 13.0, DIM);
+            text_line(
+                p,
+                "Tap the tile again to place it, or another tile to move it.",
+                13.0,
+                DIM,
+            );
             return;
         }
         // A tapped tree, rock, bush or ore: name it and offer to harvest it.

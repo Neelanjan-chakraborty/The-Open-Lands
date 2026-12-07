@@ -19,9 +19,16 @@ use crate::{
     world::WorldMap,
 };
 
-const SIZE: f32 = 140.0;
+const SIZE: f32 = 156.0;
 /// World rows painted per frame while the base map fills in.
 const ROWS_PER_FRAME: i32 = 8;
+/// The four resources every starter camp offers, in the colours of the legend.
+const BLIP_COLOURS: [[u8; 3]; 4] = [
+    [255, 215, 0],
+    [200, 230, 255],
+    [255, 80, 60],
+    [190, 120, 50],
+];
 const GOLD: [u8; 3] = [240, 190, 70];
 const RED: [u8; 3] = [214, 70, 60];
 
@@ -32,6 +39,8 @@ struct MiniMap {
     height: i32,
     /// Terrain colours, RGBA, row 0 at the top (north).
     base: Vec<u8>,
+    /// The starter camps on land (offset coordinates): each has gold, stone, food and wood within reach.
+    camps: Vec<(i32, i32)>,
     rows_done: i32,
     painted_revision: Option<u64>,
     painted_rows: i32,
@@ -108,6 +117,13 @@ fn setup(
         width: w,
         height: h,
         base: [18, 26, 20, 255].repeat((w * h) as usize),
+        camps: tol_core::props::camp_centres(&world.config)
+            .into_iter()
+            .filter(|c| {
+                worldgen::generate_tile(&world.config, *c).is_some_and(|g| g.terrain.is_claimable())
+            })
+            .map(hex::to_offset)
+            .collect(),
         rows_done: 0,
         painted_revision: None,
         painted_rows: -1,
@@ -160,11 +176,39 @@ fn setup(
                         },
                         BorderColor::all(Color::WHITE),
                     ));
-                frame.spawn((
-                    Text::new("tap or drag to move"),
-                    TextFont::from_font_size(10.0),
-                    TextColor(DIM),
-                ));
+                // legend
+                frame
+                    .spawn(Node {
+                        column_gap: Val::Px(6.0),
+                        justify_content: JustifyContent::SpaceBetween,
+                        ..default()
+                    })
+                    .with_children(|legend| {
+                        for (k, name) in ["Gold", "Stone", "Food", "Wood"].into_iter().enumerate() {
+                            let c = BLIP_COLOURS[k];
+                            legend
+                                .spawn(Node {
+                                    column_gap: Val::Px(3.0),
+                                    align_items: AlignItems::Center,
+                                    ..default()
+                                })
+                                .with_children(|item| {
+                                    item.spawn((
+                                        Node {
+                                            width: Val::Px(8.0),
+                                            height: Val::Px(8.0),
+                                            ..default()
+                                        },
+                                        BackgroundColor(Color::srgb_u8(c[0], c[1], c[2])),
+                                    ));
+                                    item.spawn((
+                                        Text::new(name),
+                                        TextFont::from_font_size(10.0),
+                                        TextColor(DIM),
+                                    ));
+                                });
+                        }
+                    });
             });
             // the button that folds it in and out
             root.spawn((
@@ -240,6 +284,32 @@ fn paint(mut map: ResMut<MiniMap>, session: Res<Session>, mut images: ResMut<Ass
         return;
     };
     data.copy_from_slice(&map.base);
+    // Camps: four small squares (gold, stone, food, wood) on a dark backdrop, so the places to go stand out.
+    let camps = map.camps.clone();
+    for (col, row) in camps {
+        for dc in -4..=4_i32 {
+            for dr in -4..=4_i32 {
+                put(
+                    data,
+                    w,
+                    h,
+                    hex::from_offset(col + dc, row + dr),
+                    [18, 18, 18],
+                );
+            }
+        }
+        for (k, (ox, oy)) in [(-2, -2), (1, -2), (-2, 1), (1, 1)].into_iter().enumerate() {
+            for (dc, dr) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                put(
+                    data,
+                    w,
+                    h,
+                    hex::from_offset(col + ox + dc, row + oy + dr),
+                    BLIP_COLOURS[k],
+                );
+            }
+        }
+    }
     let s = &session.state;
     for t in s.foreign_tiles() {
         put(data, w, h, AxialCoord::new(t.q, t.r), RED);

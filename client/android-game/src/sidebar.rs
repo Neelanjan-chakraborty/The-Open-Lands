@@ -440,7 +440,6 @@ fn chat_view(
     p.spawn(Node {
         flex_direction: FlexDirection::Column,
         row_gap: Val::Px(5.0),
-        overflow: Overflow::clip(),
         ..default()
     })
     .with_children(|list| {
@@ -585,7 +584,6 @@ fn feed_view(
     p.spawn(Node {
         flex_direction: FlexDirection::Column,
         row_gap: Val::Px(5.0),
-        overflow: Overflow::clip(),
         ..default()
     })
     .with_children(|list| {
@@ -702,7 +700,6 @@ fn stats_view(p: &mut ChildSpawnerCommands, side: &Sidebar, session: &Session, i
     p.spawn(Node {
         flex_direction: FlexDirection::Column,
         row_gap: Val::Px(4.0),
-        overflow: Overflow::clip(),
         ..default()
     })
     .with_children(|list| {
@@ -837,16 +834,18 @@ fn rebuild_drawer(
         .spawn((
             DrawerRoot,
             HudRect,
+            crate::hud::Scrollable,
+            ScrollPosition::default(),
             Node {
                 position_type: PositionType::Absolute,
                 top: Val::Px(BAR_H + 8.0),
                 left: Val::Px(RAIL_W + 16.0),
                 width: Val::Px(DRAWER_W),
-                max_height: Val::Percent(62.0),
+                max_height: Val::Percent(78.0),
                 padding: UiRect::all(Val::Px(12.0)),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(8.0),
-                overflow: Overflow::clip(),
+                overflow: Overflow::scroll_y(),
                 ..default()
             },
             BackgroundColor(PANEL_BG),

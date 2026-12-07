@@ -492,6 +492,50 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "prints per-block deposit counts for the minimap; run with --nocapture"]
+    fn measure_block_deposits() {
+        let config = WorldConfig::default();
+        let mut blocks: Vec<[u32; 4]> = Vec::new();
+        for by in (0..256).step_by(14) {
+            for bx in (0..256).step_by(14) {
+                let mut c = [0u32; 4];
+                for row in by..(by + 14).min(256) {
+                    for col in bx..(bx + 14).min(256) {
+                        let coord = hex::from_offset(col, row);
+                        let (mut ore, mut rock, mut food, mut grove) = (0, 0, 0, 0);
+                        for p in tile_props(&config, coord) {
+                            match p.def.class {
+                                PropClass::Ore => ore += 1,
+                                PropClass::Rock => rock += 1,
+                                PropClass::Bush | PropClass::Crop => food += 1,
+                                PropClass::Tree if p.index >= 200 => grove += 1,
+                                _ => {}
+                            }
+                        }
+                        c[0] += u32::from(ore > 0);
+                        c[1] += u32::from(rock >= 3);
+                        c[2] += u32::from(food >= 3);
+                        c[3] += u32::from(grove >= 2);
+                    }
+                }
+                blocks.push(c);
+            }
+        }
+        for k in 0..4 {
+            let mut v: Vec<u32> = blocks.iter().map(|b| b[k]).collect();
+            v.sort_unstable();
+            println!(
+                "kind {k}: p50 {} p75 {} p90 {} p95 {} max {}",
+                v[v.len() / 2],
+                v[v.len() * 3 / 4],
+                v[v.len() * 9 / 10],
+                v[v.len() * 95 / 100],
+                v[v.len() - 1]
+            );
+        }
+    }
+
+    #[test]
     fn only_woody_stony_and_crop_props_can_be_harvested() {
         assert!(yield_of(PropClass::Tree).is_some());
         assert!(yield_of(PropClass::Ore).is_some_and(|y| y.resource == ResourceKind::Gold));

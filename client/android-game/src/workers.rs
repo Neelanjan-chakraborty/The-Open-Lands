@@ -14,6 +14,7 @@ use tol_config::EconomyConfig;
 use tol_core::{
     hex,
     props::{self, PropClass},
+    worldgen,
 };
 use tol_model::{QueueKind, ResourceKind};
 use uuid::Uuid;
@@ -23,7 +24,7 @@ use crate::{
     art::{self, Art, GROUND_Y, HEX_SIZE},
     hud::Icons,
     ui::{Action, DIM, INK, Tappable},
-    world::{Blockers, tile_pos},
+    world::{Blockers, WorldMap, tile_pos},
 };
 
 /// World units per second.
@@ -43,6 +44,7 @@ pub struct PropRef {
     pub index: u8,
     pub class: PropClass,
     pub pos: Vec2,
+    pub radius: f32,
 }
 
 impl PropRef {
@@ -52,6 +54,7 @@ impl PropRef {
             index: prop.index,
             class: prop.def.class,
             pos: prop.pos,
+            radius: prop.radius,
         }
     }
 
@@ -117,7 +120,10 @@ pub struct Member {
     entity: Option<Entity>,
     visual: Option<Entity>,
     carry_icon: Option<Entity>,
-    look: (&'static str, &'static str, bool),
+    look: (&'static str, &'static str, bool, bool),
+    /// The way round obstacles to the goal of the current walk (the next waypoint first).
+    path: Vec<Vec2>,
+    path_goal: Option<Vec2>,
 }
 
 impl Member {
@@ -134,7 +140,9 @@ impl Member {
             entity: None,
             visual: None,
             carry_icon: None,
-            look: ("", "", false),
+            look: ("", "", false, false),
+            path: Vec::new(),
+            path_goal: None,
         }
     }
 
@@ -256,6 +264,8 @@ impl Crew {
             }
             m.load = None;
             m.auto = None;
+            m.path.clear();
+            m.path_goal = None;
             m.task = task;
         }
     }
@@ -457,16 +467,178 @@ fn gather_secs(class: PropClass) -> f32 {
     }
 }
 
-/// Move `m` towards `to`; true once there.
-fn step_toward(m: &mut Member, to: Vec2, dt: f32) -> bool {
-    let d = to - m.pos;
+/// Walk `m` towards `goal` the way round whatever is in the way; true once there.
+fn walk(m: &mut Member, goal: Vec2, dt: f32, ground: &Ground) -> bool {
+    if m.path_goal != Some(goal) {
+        m.path = ground.plan(m.pos, goal);
+        m.path_goal = Some(goal);
+    }
+    let target = m.path.first().copied().unwrap_or(goal);
+    let d = target - m.pos;
     if d.length() <= (SPEED * dt).max(ARRIVE) {
-        m.pos = to;
-        return true;
+        m.pos = target;
+        if m.path.is_empty() {
+            return true;
+        }
+        m.path.remove(0);
+        return m.path.is_empty() && m.pos == goal;
     }
     m.heading = d.normalize();
     m.pos += m.heading * SPEED * dt;
     false
+}
+
+/// What stands on the ground: water, other buildings, props.
+struct Ground<'a> {
+    blockers: &'a Blockers,
+    world: &'a WorldMap,
+}
+
+/// Size of a cell of the walking grid.
+const CELL: f32 = 7.0;
+/// A walker's footprint against obstacles.
+const BODY: f32 = 4.5;
+
+impl Ground<'_> {
+    fn tile_of(p: Vec2) -> (i32, i32) {
+        let t = hex::pixel_to_hex(p.x, p.y / GROUND_Y, HEX_SIZE);
+        (t.q, t.r)
+    }
+
+    /// Can a builder stand here: dry land, clear of buildings, props and other builders' circles.
+    fn blocked(&self, p: Vec2) -> bool {
+        let tile = Self::tile_of(p);
+        let dry = worldgen::generate_tile(
+            &self.world.config,
+            tol_model::AxialCoord::new(tile.0, tile.1),
+        )
+        .is_some_and(|g| g.terrain.is_claimable());
+        !dry || self.blockers.hits(tile, p, BODY)
+    }
+
+    /// Is the straight walk from `a` to `b` free (the ends, where the job is, always count as free)?
+    fn clear_line(&self, a: Vec2, b: Vec2) -> bool {
+        let n = (a.distance(b) / 4.0).ceil().max(1.0) as usize;
+        (1..n).all(|k| {
+            let p = a.lerp(b, k as f32 / n as f32);
+            p.distance(b) < 12.0 || p.distance(a) < 12.0 || !self.blocked(p)
+        })
+    }
+
+    /// The way from `from` to `to`: waypoints, the last being `to`. A* over a grid of cells around the two, then
+    /// the corners that are not needed are cut out. When there is no way round, straight there.
+    fn plan(&self, from: Vec2, to: Vec2) -> Vec<Vec2> {
+        if self.clear_line(from, to) {
+            return vec![to];
+        }
+        let margin = 90.0;
+        let min = from.min(to) - Vec2::splat(margin);
+        let max = from.max(to) + Vec2::splat(margin);
+        let cols = (((max.x - min.x) / CELL).ceil() as i32).clamp(1, 160);
+        let rows = (((max.y - min.y) / CELL).ceil() as i32).clamp(1, 160);
+        let centre = |c: (i32, i32)| min + Vec2::new(c.0 as f32 + 0.5, c.1 as f32 + 0.5) * CELL;
+        let cell_of = |p: Vec2| {
+            (
+                (((p.x - min.x) / CELL) as i32).clamp(0, cols - 1),
+                (((p.y - min.y) / CELL) as i32).clamp(0, rows - 1),
+            )
+        };
+        let (start, goal) = (cell_of(from), cell_of(to));
+        let mut memo: std::collections::HashMap<(i32, i32), bool> =
+            std::collections::HashMap::new();
+        let mut free = |c: (i32, i32)| {
+            *memo.entry(c).or_insert_with(|| {
+                let p = centre(c);
+                p.distance(to) < 12.0 || p.distance(from) < 12.0 || !self.blocked(p)
+            })
+        };
+        let h = |c: (i32, i32)| ((c.0 - goal.0).abs().max((c.1 - goal.1).abs())) as f32;
+        let mut best: std::collections::HashMap<(i32, i32), f32> =
+            std::collections::HashMap::from([(start, 0.0)]);
+        let mut parent: std::collections::HashMap<(i32, i32), (i32, i32)> =
+            std::collections::HashMap::new();
+        let mut open: std::collections::BinaryHeap<std::cmp::Reverse<(u32, i32, i32)>> =
+            std::collections::BinaryHeap::new();
+        open.push(std::cmp::Reverse((0, start.0, start.1)));
+        let mut found = false;
+        let mut steps = 0;
+        while let Some(std::cmp::Reverse((_, x, y))) = open.pop() {
+            steps += 1;
+            if steps > 6000 {
+                break;
+            }
+            let here = (x, y);
+            if here == goal {
+                found = true;
+                break;
+            }
+            let cost = best[&here];
+            for (dx, dy) in [
+                (1, 0),
+                (-1, 0),
+                (0, 1),
+                (0, -1),
+                (1, 1),
+                (1, -1),
+                (-1, 1),
+                (-1, -1),
+            ] {
+                let next = (x + dx, y + dy);
+                if next.0 < 0 || next.1 < 0 || next.0 >= cols || next.1 >= rows || !free(next) {
+                    continue;
+                }
+                let step = if dx != 0 && dy != 0 { 1.41 } else { 1.0 };
+                let next_cost = cost + step;
+                if best.get(&next).is_none_or(|known| next_cost < *known) {
+                    best.insert(next, next_cost);
+                    parent.insert(next, here);
+                    let estimate = ((next_cost + h(next)) * 10.0) as u32;
+                    open.push(std::cmp::Reverse((estimate, next.0, next.1)));
+                }
+            }
+        }
+        if !found {
+            return vec![to];
+        }
+        let mut cells = vec![goal];
+        let mut cursor = goal;
+        while let Some(prev) = parent.get(&cursor) {
+            cells.push(*prev);
+            cursor = *prev;
+        }
+        cells.reverse();
+        let mut points: Vec<Vec2> = cells.into_iter().skip(1).map(centre).collect();
+        if let Some(last) = points.last_mut() {
+            *last = to;
+        }
+        // cut corners: from each kept point, jump to the furthest one still in clear sight
+        let mut out = Vec::new();
+        let mut at = from;
+        let mut i = 0;
+        while i < points.len() {
+            let mut j = points.len() - 1;
+            while j > i && !self.clear_line(at, points[j]) {
+                j -= 1;
+            }
+            out.push(points[j]);
+            at = points[j];
+            i = j + 1;
+        }
+        out
+    }
+
+    /// Where to stand to work on a prop: on the side the builder comes from, clear of everything.
+    fn stand_for(&self, prop: PropRef, from: Vec2) -> Vec2 {
+        let ring = prop.radius + 9.0;
+        (0..12)
+            .map(|k| {
+                let a = k as f32 / 12.0 * std::f32::consts::TAU;
+                prop.pos + Vec2::new(a.cos(), a.sin()) * ring
+            })
+            .filter(|p| !self.blocked(*p))
+            .min_by(|a, b| a.distance(from).total_cmp(&b.distance(from)))
+            .unwrap_or_else(|| prop.stand())
+    }
 }
 
 /// Is this tile one a builder may work on: mine, or free land within the server's reach of the capital?
@@ -563,9 +735,15 @@ fn drive(
     mut hidden: ResMut<HiddenProps>,
     props: Query<(&art::Prop, &Visibility)>,
     mut transforms: Query<&mut Transform>,
+    blockers: Res<Blockers>,
+    world: Res<WorldMap>,
 ) {
     let Some(art) = art else {
         return;
+    };
+    let ground = Ground {
+        blockers: &blockers,
+        world: &world,
     };
     let Some(reach) = Reach::of(&session) else {
         return;
@@ -586,6 +764,7 @@ fn drive(
                 .any(|d| (d.q, d.r, d.prop) == *key && d.respawn_at > depleted_now)
     });
     let mut reserved = crew.reserved();
+    let selected = crew.selected;
     let mut changed = false;
     for i in 0..crew.members.len() {
         let m = &mut crew.members[i];
@@ -593,7 +772,16 @@ fn drive(
         match m.task {
             Task::Inside | Task::Idle => {}
             Task::Go { to, then } => {
-                if step_toward(m, to, dt) {
+                // a gathering trip ends on the side of the prop the builder comes from
+                let to = match then {
+                    Then::Gather(prop) if m.path_goal.is_none() => {
+                        let stand = ground.stand_for(prop, m.pos);
+                        m.task = Task::Go { to: stand, then };
+                        stand
+                    }
+                    _ => to,
+                };
+                if walk(m, to, dt, &ground) {
                     m.clock = 0.0;
                     m.task = match then {
                         Then::Nothing => Task::Idle,
@@ -617,7 +805,7 @@ fn drive(
                 }
             }
             Task::Carry { prop } => {
-                if step_toward(m, door, dt) {
+                if walk(m, door, dt, &ground) {
                     api.send(Command::Harvest {
                         q: prop.tile.0,
                         r: prop.tile.1,
@@ -655,8 +843,11 @@ fn drive(
         }
         if discriminant(&m.task) != before {
             changed = true;
+            m.path.clear();
+            m.path_goal = None;
         }
-        present(&mut commands, &art, &icons, m, &mut transforms);
+        let outlined = selected == Some(m.id);
+        present(&mut commands, &art, &icons, m, outlined, &mut transforms);
     }
     if changed {
         crew.rev += 1;
@@ -669,6 +860,7 @@ fn present(
     art: &Art,
     icons: &Icons,
     m: &mut Member,
+    outlined: bool,
     transforms: &mut Query<&mut Transform>,
 ) {
     if matches!(m.task, Task::Inside) {
@@ -677,7 +869,7 @@ fn present(
         }
         m.visual = None;
         m.carry_icon = None;
-        m.look = ("", "", false);
+        m.look = ("", "", false, false);
         return;
     }
     let root = *m.entity.get_or_insert_with(|| {
@@ -692,12 +884,12 @@ fn present(
     if let Ok(mut t) = transforms.get_mut(root) {
         t.translation = Vec3::new(m.pos.x, m.pos.y, art::depth(m.pos.y));
     }
-    let want = look_of(m);
+    let (action, facing, mirror) = look_of(m);
+    let want = (action, facing, mirror, outlined);
     if want != m.look || m.visual.is_none() {
         if let Some(old) = m.visual.take() {
             commands.entity(old).despawn();
         }
-        let (action, facing, mirror) = want;
         let facing = if art.has_worker(action, facing) {
             facing
         } else {
@@ -712,6 +904,7 @@ fn present(
             art::team_colour(1),
             mirror,
             true,
+            outlined,
         );
         m.look = want;
     }
@@ -793,7 +986,10 @@ fn dev_crew_hook(
     if *step >= 2 || crew.members.is_empty() || session.state.economy.is_none() {
         return;
     }
-    if std::env::var_os("TOL_CREW_OUT").is_none() && std::env::var_os("TOL_GATHER").is_none() {
+    if std::env::var_os("TOL_CREW_OUT").is_none()
+        && std::env::var_os("TOL_GATHER").is_none()
+        && std::env::var_os("TOL_CREW_BEHIND").is_none()
+    {
         *step = 2;
         return;
     }
@@ -803,6 +999,14 @@ fn dev_crew_hook(
     let ids: Vec<u32> = crew.members.iter().map(|m| m.id).collect();
     for id in &ids {
         crew.send_out(*id);
+    }
+    // TOL_CREW_BEHIND=1: stand the first builder just behind the town hall (to check depth and the outline)
+    if std::env::var_os("TOL_CREW_BEHIND").is_some()
+        && let (Some(id), Some(home)) = (ids.first(), session.state.home)
+    {
+        let behind = tile_pos(home) + Vec2::new(8.0, 12.0);
+        crew.go(*id, behind);
+        crew.select(Some(*id));
     }
     if std::env::var_os("TOL_GATHER").is_some() {
         let kind = std::env::var("TOL_GATHER_KIND")

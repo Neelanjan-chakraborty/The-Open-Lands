@@ -83,13 +83,15 @@ pub fn spawn_shop(
                         action: Action::Noop,
                         enabled: true,
                     },
+                    crate::hud::Scrollable,
+                    ScrollPosition::default(),
                     Node {
                         max_width: Val::Percent(94.0),
                         max_height: Val::Percent(92.0),
                         padding: UiRect::all(Val::Px(10.0)),
                         flex_direction: FlexDirection::Column,
                         row_gap: Val::Px(8.0),
-                        overflow: Overflow::clip(),
+                        overflow: Overflow::scroll_y(),
                         ..default()
                     },
                     BackgroundColor(PANEL_BG),

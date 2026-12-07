@@ -33,6 +33,10 @@ pub struct Compact(pub bool);
 #[derive(Component)]
 pub struct HudRect;
 
+/// A panel whose content scrolls: drag a finger (or turn the wheel) over it.
+#[derive(Component)]
+pub struct Scrollable;
+
 #[derive(Component)]
 struct TopBar;
 #[derive(Component)]
@@ -41,6 +45,9 @@ struct ChipsRoot;
 struct QueueRoot;
 #[derive(Component)]
 struct StatusText;
+/// The chip behind a toast.
+#[derive(Component)]
+struct StatusChip;
 
 #[derive(Deserialize)]
 struct SheetMeta {
@@ -108,7 +115,8 @@ impl Plugin for HudPlugin {
             .add_systems(
                 Update,
                 (fit_ui, update_chips, update_queue, update_status).chain(),
-            );
+            )
+            .add_systems(Update, scroll_panels);
     }
 }
 
@@ -187,11 +195,16 @@ fn spawn_hud(mut commands: Commands, icons: Res<Icons>) {
                 },
             ));
             bar.spawn((
-                StatusText,
+                StatusChip,
+                BackgroundColor(Color::NONE),
                 Node {
                     max_width: Val::Percent(34.0),
+                    padding: UiRect::axes(Val::Px(8.0), Val::Px(3.0)),
                     ..default()
                 },
+            ))
+            .with_child((
+                StatusText,
                 Text::new(""),
                 TextFont::from_font_size(12.0),
                 TextColor(DIM),
@@ -487,17 +500,110 @@ fn update_queue(
     });
 }
 
+/// How long a toast stays on the chip.
+const TOAST_SECS: f32 = 6.0;
+
 fn update_status(
+    time: Res<Time>,
     session: Res<Session>,
     compact: Res<Compact>,
     mut text: Query<&mut Text, With<StatusText>>,
+    mut chip: Query<&mut BackgroundColor, With<StatusChip>>,
+    mut seen: Local<(Option<String>, f32)>,
 ) {
     let s = &session.state;
+    let now = time.elapsed_secs();
+    if seen.0 != s.message {
+        *seen = (s.message.clone(), now);
+    }
+    // a toast sits on a dark gold chip for a few seconds
+    let toast = s.message.clone().filter(|_| now - seen.1 < TOAST_SECS);
+    if let Ok(mut background) = chip.single_mut() {
+        background.0 = if toast.is_some() {
+            Color::srgba(0.36, 0.24, 0.08, 0.95)
+        } else {
+            Color::NONE
+        };
+    }
     if let Ok(mut text) = text.single_mut() {
-        text.0 = match (&s.message, compact.0) {
-            (Some(message), _) => message.clone(),
+        text.0 = match (toast, compact.0) {
+            (Some(message), _) => message,
             (None, true) => String::new(),
             (None, false) => format!("{} - {}", s.username, s.status),
         };
+    }
+}
+
+/// Drag over a scrollable panel (or turn the wheel) to scroll it. The press belongs to the interface, so the map
+/// does not move; a drag longer than a tap never presses a button either.
+#[allow(clippy::too_many_arguments)]
+fn scroll_panels(
+    mouse: Res<ButtonInput<MouseButton>>,
+    touches: Res<Touches>,
+    wheel: Res<bevy::input::mouse::AccumulatedMouseScroll>,
+    window: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    ui_scale: Res<UiScale>,
+    mut panels: Query<
+        (
+            Entity,
+            &ComputedNode,
+            &UiGlobalTransform,
+            &mut ScrollPosition,
+        ),
+        With<Scrollable>,
+    >,
+    mut drag: Local<Option<(Entity, Vec2)>>,
+) {
+    let Ok(window) = window.single() else {
+        return;
+    };
+    let touch = touches.iter().next();
+    let Some(pos) = touch
+        .map(|t| t.position())
+        .or_else(|| window.cursor_position())
+    else {
+        *drag = None;
+        return;
+    };
+    let physical = pos * window.scale_factor();
+    // the smallest scrollable panel under the pointer
+    let under = panels
+        .iter()
+        .filter(|(_, node, transform, _)| node.contains_point(**transform, physical))
+        .min_by(|a, b| {
+            let (a, b) = (a.1.size(), b.1.size());
+            (a.x * a.y).total_cmp(&(b.x * b.y))
+        })
+        .map(|(e, ..)| e);
+    let started =
+        mouse.just_pressed(MouseButton::Left) || touches.iter_just_pressed().next().is_some();
+    let held = mouse.pressed(MouseButton::Left) || touch.is_some();
+    if started {
+        *drag = under.map(|e| (e, pos));
+    }
+    if !held {
+        *drag = None;
+    }
+    let mut delta = 0.0;
+    if let Some((e, last)) = *drag {
+        delta = last.y - pos.y;
+        *drag = Some((e, pos));
+    } else if let Some(e) = under
+        && wheel.delta.y != 0.0
+    {
+        *drag = None;
+        delta = -wheel.delta.y * 24.0;
+        let _ = e;
+    }
+    let target = drag.map(|(e, _)| e).or(under);
+    if delta == 0.0 {
+        return;
+    }
+    if let Some(target) = target
+        && let Ok((_, node, _, mut scroll)) = panels.get_mut(target)
+    {
+        let overflow =
+            (node.content_size().y - node.size().y).max(0.0) * node.inverse_scale_factor();
+        scroll.y = (scroll.y + delta / ui_scale.0.max(0.1)).clamp(0.0, overflow);
     }
 }

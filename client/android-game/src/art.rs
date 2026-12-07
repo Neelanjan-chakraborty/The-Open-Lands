@@ -114,6 +114,8 @@ pub struct WorkerClip {
     base: Handle<Image>,
     team: Handle<Image>,
     logo: Handle<Image>,
+    /// A thin ring around the silhouette, drawn above everything when the builder is selected.
+    outline: Handle<Image>,
     pub meta: ClipMeta,
 }
 
@@ -293,6 +295,7 @@ impl Art {
                     base: layer(""),
                     team: layer("_team"),
                     logo: layer("_logo"),
+                    outline: layer("_outline"),
                     meta: ClipMeta {
                         frames: m.frames,
                         frame_w: m.frame_w,
@@ -869,6 +872,7 @@ pub fn attach_worker(
     team: Color,
     mirror: bool,
     instant: bool,
+    outline: bool,
 ) -> Option<Entity> {
     let clip = art.worker.get(&(action.to_string(), facing.to_string()))?;
     let m = clip.meta.clone();
@@ -929,6 +933,13 @@ pub fn attach_worker(
         fade(),
         ChildOf(base),
     ));
+    if outline {
+        // far above the props and buildings, so it shows through them
+        commands.spawn((
+            layer(&clip.outline, Color::srgb(1.0, 0.9, 0.35), 6.0),
+            ChildOf(base),
+        ));
+    }
     add_shadow(
         commands,
         art,
