@@ -9,7 +9,7 @@ use tol_core::{hex, worldgen};
 use tol_model::{AxialCoord, TerrainType};
 
 use crate::{
-    art::{self, HEX_SIZE, TileOf, TileSpec},
+    art::{self, GROUND_Y, HEX_SIZE, TileOf, TileSpec},
     bake::{self, Bake, PendingChunks},
 };
 
@@ -93,7 +93,7 @@ impl WorldMap {
         ]
         .map(|(c, r)| {
             let (x, y) = hex::hex_to_pixel(hex::from_offset(c, r), HEX_SIZE);
-            Vec2::new(x, y)
+            Vec2::new(x, y * GROUND_Y)
         });
         let min = corners.iter().fold(Vec2::splat(f32::MAX), |a, b| a.min(*b));
         let max = corners.iter().fold(Vec2::splat(f32::MIN), |a, b| a.max(*b));
@@ -104,7 +104,7 @@ impl WorldMap {
 pub fn tile_pos(coord: impl Into<(i32, i32)>) -> Vec2 {
     let (q, r) = coord.into();
     let (x, y) = hex::hex_to_pixel(AxialCoord::new(q, r), HEX_SIZE);
-    Vec2::new(x, y)
+    Vec2::new(x, y * GROUND_Y)
 }
 
 /// Everything needed to draw `coord`, or `None` outside the map.
@@ -146,7 +146,12 @@ fn wanted_tiles(center: Vec2, half: Vec2) -> Vec<(i32, i32)> {
         MARGIN_HEXES * HEX_SIZE * 3.0_f32.sqrt(),
         MARGIN_HEXES * HEX_SIZE * 1.5,
     );
-    let (lo, hi) = (center - half - margin, center + half + margin);
+    // Ground space is squashed vertically on screen; work in flat hex space.
+    let flat = Vec2::new(1.0, 1.0 / GROUND_Y);
+    let (lo, hi) = (
+        (center - half - margin) * flat,
+        (center + half + margin) * flat,
+    );
     let (r0, r1) = (
         (lo.y / (1.5 * HEX_SIZE)).floor() as i32,
         (hi.y / (1.5 * HEX_SIZE)).ceil() as i32,
@@ -197,7 +202,7 @@ pub fn stream_chunks(
     let half = Vec2::new(window.width(), window.height()) * 0.5 * ortho.scale;
     let center = transform.translation.truncate();
     // Nothing to do while the camera sits on the same tile at the same zoom and everything wanted exists.
-    let centre_tile = hex::pixel_to_hex(center.x, center.y, HEX_SIZE);
+    let centre_tile = hex::pixel_to_hex(center.x, center.y / GROUND_Y, HEX_SIZE);
     let key = (
         centre_tile.q,
         centre_tile.r,

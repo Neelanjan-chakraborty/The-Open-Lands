@@ -16,11 +16,14 @@ use tol_core::visual;
 use tol_model::TerrainType;
 
 pub const HEX_SIZE: f32 = 28.0;
+/// The ground is seen at a slant: tile positions and the terrain are squashed to this fraction vertically, while
+/// standing things (buildings, props, units) keep their painted proportions.
+pub const GROUND_Y: f32 = 0.72;
 /// Sprite scales below were tuned at a hex radius of 18; scale them with the hex.
 const WORLD_SCALE: f32 = HEX_SIZE / 18.0;
 const UNIT_SCALE: f32 = 0.12 * WORLD_SCALE;
 /// World units per metre of a building's footprint (a hex is about 3.2 m across at this scale, a house about 1.5 hexes).
-const BUILDING_UNITS_PER_METRE: f32 = 15.0;
+const BUILDING_UNITS_PER_METRE: f32 = 7.5;
 /// The player colour palette (until players choose their own): crimson, azure, gold, violet, green, orange, white, slate.
 const TEAM_PALETTE: [(f32, f32, f32); 8] = [
     (0.80, 0.14, 0.16),
@@ -96,6 +99,8 @@ struct BuildingArt {
     base: Handle<Image>,
     team: Handle<Image>,
     logo: Handle<Image>,
+    /// The solid silhouette without its shadow, for the selection outline.
+    mask: Handle<Image>,
     fire: Handle<Image>,
     meta: BuildingMeta,
 }
@@ -211,6 +216,7 @@ impl Art {
                     base: layer("base"),
                     team: layer("team"),
                     logo: layer("logo"),
+                    mask: layer("mask"),
                     fire: layer("fire"),
                     meta,
                 },
@@ -439,7 +445,7 @@ pub(crate) fn spawn_props(
         let Some(atlas) = art.sprite(key) else {
             continue;
         };
-        let pos = tile.centre + Vec2::new(p.dx, p.dy) * HEX_SIZE;
+        let pos = tile.centre + Vec2::new(p.dx, p.dy * GROUND_Y) * HEX_SIZE;
         let scale = prop_scale(key) * p.scale;
         let radius = atlas.rect.width() * scale * 0.16;
         if pos.distance(tile.centre) < KEEP_OUT || blockers.hits(at, pos, radius) {
@@ -557,12 +563,13 @@ pub(crate) fn spawn_slab_edges(
     let thickness = HEX_SIZE * 0.95;
     for (index, (_, centre, _, rendered)) in tile.neighbours.iter().enumerate() {
         let open = !rendered;
-        let direction = *centre - tile.centre;
+        // Work in flat ground space (the edge geometry is a flat hex edge), then squash the result.
+        let direction = (*centre - tile.centre) / Vec2::new(1.0, GROUND_Y);
         if !open || direction.y / direction.length().max(1e-3) > -0.3 {
             continue; // not open, or the edge faces away from the viewer
         }
         let angle = direction.y.atan2(direction.x);
-        let corner = |a: f32| Vec2::new(a.cos(), a.sin()) * HEX_SIZE;
+        let corner = |a: f32| Vec2::new(a.cos(), a.sin() * GROUND_Y) * HEX_SIZE;
         let (mut a, mut b) = (
             corner(angle - std::f32::consts::FRAC_PI_6),
             corner(angle + std::f32::consts::FRAC_PI_6),
@@ -776,6 +783,43 @@ pub fn team_colour(index: usize) -> Color {
     Color::srgb(r, g, b)
 }
 
+/// A translucent copy of a finished building standing at `centre`, tinted green or red: the preview shown while
+/// a building is being placed. It is a single sprite (no team colour, fade or outline).
+pub fn spawn_ghost(
+    commands: &mut Commands,
+    art: &Art,
+    kind: i16,
+    tint: Color,
+    centre: Vec2,
+) -> Option<Entity> {
+    let name = art.building_kinds.get(usize::try_from(kind).ok()?)?;
+    let b = art.buildings.get(name)?;
+    let row = art.building_states.iter().position(|s| s == "built")?;
+    let (cw, ch) = (b.meta.cell[0], b.meta.cell[1]);
+    let scale = BUILDING_UNITS_PER_METRE / art.building_px_per_m;
+    let mut sprite = Sprite::from_image(b.base.clone());
+    sprite.rect = Some(Rect::new(0.0, row as f32 * ch, cw, (row + 1) as f32 * ch));
+    sprite.custom_size = Some(Vec2::new(cw, ch) * scale);
+    sprite.color = tint;
+    let anchor = bevy::sprite::Anchor(Vec2::new(
+        b.meta.anchor[0] / cw - 0.5,
+        0.5 - b.meta.anchor[1] / ch,
+    ));
+    Some(
+        commands
+            .spawn((
+                sprite,
+                anchor,
+                Transform::from_xyz(centre.x, centre.y, depth(centre.y) + 0.2),
+            ))
+            .id(),
+    )
+}
+
+/// One of the silhouette copies that outline a selected building.
+#[derive(Component)]
+pub struct SelectOutline;
+
 /// Draw a building of `kind` in `state` (foundation, building, built, fire, broken, burnt) standing at `centre`.
 /// Layers: the building with its cast shadow, the team layer tinted with `team`, the logo slot, and for a
 /// burning building the looping flame, smoke and spark overlay.
@@ -835,6 +879,23 @@ pub fn spawn_building(
     commands
         .entity(root)
         .add_children(&[team_layer, logo_layer]);
+    // Selection outline: eight copies of the silhouette nudged around the building, behind it, hidden until the
+    // building is selected (see `ui::outline_selected`).
+    for k in 0..8 {
+        let a = k as f32 * std::f32::consts::FRAC_PI_4;
+        let mut sprite = layer(&b.mask, Color::srgb(1.0, 0.93, 0.55));
+        sprite.color = Color::srgb(1.0, 0.93, 0.55);
+        let outline = commands
+            .spawn((
+                sprite,
+                anchor,
+                Transform::from_xyz(a.cos() * 1.3, a.sin() * 1.3, -0.0005),
+                Visibility::Hidden,
+                SelectOutline,
+            ))
+            .id();
+        commands.entity(root).add_child(outline);
+    }
     if state == "fire" {
         let f = &b.meta.fire;
         let mut sprite = Sprite::from_image(b.fire.clone());

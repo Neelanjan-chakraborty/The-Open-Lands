@@ -67,7 +67,7 @@ Balance values live in `EconomyConfig::default()` (`shared/game-config`).
 
 ### Building placement
 
-A building is anchored on one tile and covers a footprint (`tol-core::placement`): one tile for most buildings, a seven-tile flower for the Market. Every footprint tile must be the player's own, dry and buildable; forest, mountains and swamp are obstructed unless the building works that land (Lumberyard on forest, Quarry on mountains). Buildings need one empty tile between their footprints (the capital needs no gap). The client shows the same verdict as a green/red halo before the order is sent; the server enforces it (`TILE_OCCUPIED`, `TOO_CLOSE`, `TILE_OBSTRUCTED`, `TILE_NOT_OWNED`, `WATER_TILE`). Construction workers and the health bar are client-side presentation: a built building shows 100% (50% when `damaged`); fire/ruin states are not in the REST snapshot yet.
+A building is anchored on one tile and covers a footprint (`tol-core::placement`): one tile for most buildings, a seven-tile flower for the Market. Every footprint tile must be the player's own, dry and buildable; forest, mountains and swamp are obstructed unless the building works that land (Lumberyard on forest, Quarry on mountains). Buildings need no overlap between their footprints (they may stand side by side; the sprites are drawn small enough to leave visible gaps). The client shows the same verdict as a green/red halo before the order is sent; the server enforces it (`TILE_OCCUPIED`, `TOO_CLOSE`, `TILE_OBSTRUCTED`, `TILE_NOT_OWNED`, `WATER_TILE`). Construction workers and the health bar are client-side presentation: a built building shows 100% (50% when `damaged`); fire/ruin states are not in the REST snapshot yet.
 
 ## Combat and armies
 

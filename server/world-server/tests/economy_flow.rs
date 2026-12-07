@@ -71,6 +71,25 @@ async fn harness(economy: EconomyConfig) -> Option<Harness> {
         .await
         .expect("found settlement");
 
+    for c in hex::spiral(outcome.settlement.coord, 6) {
+        // tiles off the map edge simply do not exist
+        let _ = service.tile(c).await;
+    }
+    // A homestead for the tests: buildings keep a wide gap, so give the player level, buildable land around
+    // the capital (the starting ring alone holds one building).
+    sqlx::query(
+        "UPDATE world_tiles SET owner_player_id = $2, terrain = 0 \
+         WHERE world_id = $1 AND tile_class <> 'homeland' AND owner_player_id IS NULL \
+           AND (abs(q - $3) + abs(r - $4) + abs((q + r) - ($3 + $4))) / 2 <= 6",
+    )
+    .bind(world.id)
+    .bind(player.as_uuid())
+    .bind(outcome.settlement.coord.q)
+    .bind(outcome.settlement.coord.r)
+    .execute(&pool)
+    .await
+    .unwrap();
+
     Some(Harness {
         pool,
         service,
@@ -81,8 +100,31 @@ async fn harness(economy: EconomyConfig) -> Option<Harness> {
 }
 
 impl Harness {
+    /// Buildable tiles on the map, at least three steps apart from each other and from the capital's ring
+    /// (picked greedily, so the same index always gives the same tile). Buildings keep a wide gap.
     fn tile(&self, index: usize) -> AxialCoord {
-        hex::neighbors(self.center)[index]
+        let config = WorldConfig::default();
+        let mut picks: Vec<AxialCoord> = Vec::new();
+        for c in hex::spiral(self.center, 6) {
+            if hex::distance(c, self.center) >= 2
+                && tol_core::worldgen::contains(&config, c)
+                && picks.iter().all(|p| hex::distance(*p, c) >= 3)
+            {
+                picks.push(c);
+            }
+        }
+        picks[index]
+    }
+
+    /// A map tile one step from `tile(0)`.
+    fn crowded_tile(&self) -> AxialCoord {
+        let near = self.tile(0);
+        hex::neighbors(near)
+            .into_iter()
+            .find(|c| {
+                *c != self.center && tol_core::worldgen::contains(&WorldConfig::default(), *c)
+            })
+            .expect("a neighbour on the map")
     }
 
     async fn warp(&self, seconds: f64) {
@@ -365,13 +407,14 @@ async fn placement_rules_are_enforced() {
         .queue_build(h.player, h.tile(0), BuildingKind::Quarry)
         .await;
     assert!(matches!(twice, Err(EconomyError::TileOccupied)));
-    let crowded = h
+    // A market's flower would cover the farm's tile, so it overlaps even from the next tile over.
+    let overlapping = h
         .service
-        .queue_build(h.player, h.tile(1), BuildingKind::House)
+        .queue_build(h.player, h.crowded_tile(), BuildingKind::Market)
         .await;
     assert!(
-        matches!(crowded, Err(EconomyError::TooClose)),
-        "buildings need an empty tile between them: {crowded:?}"
+        matches!(overlapping, Err(EconomyError::TileOccupied)),
+        "footprints may not overlap: {overlapping:?}"
     );
 
     h.service

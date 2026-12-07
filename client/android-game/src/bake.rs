@@ -442,12 +442,15 @@ fn spawn_clouds(
         return Vec::new();
     }
     let g = Geometry::of(chunk);
-    let centre = g.centre();
+    let centre = g.centre() * Vec2::new(1.0, art::GROUND_Y);
     let mut ids = Vec::with_capacity(PUFFS_PER_CHUNK);
     for k in 0..PUFFS_PER_CHUNK {
         let h = visual::tile_hash(7, chunk.0, chunk.1, 0xC10D + k as u64);
         let u = |s: u32| visual::unit(h.rotate_left(s));
-        let home = Vec2::new(g.x0 + u(3) * g.size().x, g.y0 + u(17) * g.size().y);
+        let home = Vec2::new(
+            g.x0 + u(3) * g.size().x,
+            (g.y0 + u(17) * g.size().y) * art::GROUND_Y,
+        );
         let size = Vec2::new(150.0 + 90.0 * u(29), 104.0 + 60.0 * u(41));
         let mut sprite =
             Sprite::from_image(bake.puffs[(h >> 9) as usize % bake.puffs.len()].clone());
@@ -690,7 +693,8 @@ pub fn finish_jobs(
         sprite.custom_size = Some(g.size());
         commands.spawn((
             sprite,
-            Transform::from_xyz(g.centre().x, g.centre().y, 0.0),
+            Transform::from_xyz(g.centre().x, g.centre().y * art::GROUND_Y, 0.0)
+                .with_scale(Vec3::new(1.0, art::GROUND_Y, 1.0)),
             TileOf((chunk.0 * CHUNK, chunk.1 * CHUNK)),
         ));
         for tile in tiles.iter() {

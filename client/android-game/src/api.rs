@@ -20,12 +20,14 @@ use std::{
 use bevy::prelude::*;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tol_model::BuildingKind;
+use tol_model::{ArmyId, BuildingKind, Troops};
 use tol_protocol::{
     auth::{AuthResponse, RegisterRequest},
     economy::{BuildRequest, CollectResponse, ConstructionResponse, EconomySnapshotResponse},
+    military::{ArmiesResponse, ArmyDto, ArmyResponse, MoveArmyRequest, RecruitRequest},
     territory::{
-        FoundSettlementRequest, FoundSettlementResponse, SettlementDto, TerritoryResponse,
+        ClaimTileRequest, ClaimTileResponse, FoundSettlementRequest, FoundSettlementResponse,
+        SettlementDto, TerritoryResponse,
     },
 };
 
@@ -33,8 +35,43 @@ use tol_protocol::{
 const REFRESH: Duration = Duration::from_secs(4);
 
 pub enum Command {
-    Build { kind: BuildingKind, q: i32, r: i32 },
+    Build {
+        kind: BuildingKind,
+        q: i32,
+        r: i32,
+    },
     Collect,
+    /// Claim a free tile next to my territory.
+    Claim {
+        q: i32,
+        r: i32,
+    },
+    /// Say something in the world chat.
+    Say {
+        body: String,
+    },
+    /// Accept an alliance offer.
+    AcceptOffer {
+        id: uuid::Uuid,
+    },
+    /// Train a new army at the town hall.
+    Recruit {
+        troops: Troops,
+    },
+    /// Send an idle army to a tile.
+    March {
+        id: ArmyId,
+        q: i32,
+        r: i32,
+    },
+}
+
+/// Chat, ranking and alliance data for the world panel.
+#[derive(Default, Clone)]
+pub struct Social {
+    pub chat: Vec<tol_protocol::ChatMessageDto>,
+    pub board: Option<tol_protocol::LeaderboardResponse>,
+    pub offers: Vec<tol_protocol::AllianceProposalDto>,
 }
 
 #[derive(Default, Clone)]
@@ -46,6 +83,12 @@ pub struct ApiState {
     /// My capital tile.
     pub home: Option<(i32, i32)>,
     pub economy: Option<EconomySnapshotResponse>,
+    /// My armies.
+    pub armies: Vec<ArmyDto>,
+    /// What I can see of other players (their land, armies and any buildings allies share).
+    pub vision: Option<tol_protocol::VisionResponse>,
+    /// The social side: chat, the leaderboard and alliance offers.
+    pub social: Social,
     /// Tiles I own.
     pub territory: HashSet<(i32, i32)>,
     /// Server time minus this device's clock, so countdowns follow the server's clock.
@@ -62,10 +105,35 @@ impl ApiState {
         self.economy = Some(economy);
     }
 
+    /// Tiles in sight that belong to someone else.
+    pub fn foreign_tiles(&self) -> Vec<&tol_protocol::VisibleTileDto> {
+        self.vision.as_ref().map_or_else(Vec::new, |v| {
+            v.tiles
+                .iter()
+                .filter(|t| t.owner_player_id.is_some() && !self.territory.contains(&(t.q, t.r)))
+                .collect()
+        })
+    }
+
+    /// Armies in sight that are not mine.
+    pub fn foreign_armies(&self) -> Vec<&tol_protocol::VisibleArmyDto> {
+        self.vision.as_ref().map_or_else(Vec::new, |v| {
+            v.armies
+                .iter()
+                .filter(|a| !self.armies.iter().any(|m| m.id.as_uuid() == a.id))
+                .collect()
+        })
+    }
+
     /// The server's idea of now.
     pub fn server_now(&self) -> chrono::DateTime<chrono::Utc> {
         chrono::Utc::now() + chrono::TimeDelta::milliseconds(self.clock_offset_ms)
     }
+}
+
+#[derive(serde::Deserialize)]
+struct MoveDone {
+    army: ArmyDto,
 }
 
 /// What the game reads each frame (a copy of the shared state).
@@ -325,6 +393,23 @@ fn sign_in(http: &mut Http, shared: &Arc<Mutex<ApiState>>) -> Result<(), Failure
     Ok(())
 }
 
+/// Chat, the territory leaderboard and alliance offers; whatever fails to load is simply left empty.
+fn read_social(http: &Http) -> Social {
+    let chat: Option<tol_protocol::MessagesResponse> = http
+        .call("GET", "/chat/messages?channel=global&limit=8", None)
+        .ok();
+    let board: Option<tol_protocol::LeaderboardResponse> = http
+        .call("GET", "/leaderboards/territory?limit=5", None)
+        .ok();
+    let alliances: Option<tol_protocol::AlliancesResponse> =
+        http.call("GET", "/alliances", None).ok();
+    Social {
+        chat: chat.map(|c| c.messages).unwrap_or_default(),
+        board,
+        offers: alliances.map(|a| a.proposals).unwrap_or_default(),
+    }
+}
+
 /// Read my settlement (founding one on the first run), economy and territory.
 fn refresh(http: &Http, shared: &Arc<Mutex<ApiState>>, full: bool) -> Result<(), Failure> {
     if full {
@@ -352,8 +437,19 @@ fn refresh(http: &Http, shared: &Arc<Mutex<ApiState>>, full: bool) -> Result<(),
         });
     }
     let economy: EconomySnapshotResponse = http.call("GET", "/economy", None)?;
+    let armies: ArmiesResponse = http.call("GET", "/armies", None)?;
+    let home = shared.lock().ok().and_then(|s| s.home);
+    // Other players: what my sight reaches around the capital (a failure here never stops the game).
+    let vision: Option<tol_protocol::VisionResponse> = home.and_then(|(q, r)| {
+        http.call("GET", &format!("/vision?q={q}&r={r}&radius=12"), None)
+            .ok()
+    });
+    let social = read_social(http);
     set(shared, |s| {
         s.set_economy(economy);
+        s.armies = armies.armies;
+        s.vision = vision;
+        s.social = social;
         s.status = "ready".into();
     });
     Ok(())
@@ -367,6 +463,55 @@ fn handle(http: &Http, shared: &Arc<Mutex<ApiState>>, command: Command) -> Resul
             set(shared, |s| {
                 s.set_economy(done.economy);
                 s.message = Some(format!("Started building a {kind:?} at {q},{r}"));
+            });
+        }
+        Command::Claim { q, r } => {
+            let body = serde_json::to_value(ClaimTileRequest { q, r }).map_err(Failure::net)?;
+            let done: ClaimTileResponse = http.call("POST", "/territory/claims", Some(body))?;
+            let territory: TerritoryResponse = http.call("GET", "/territory", None)?;
+            let economy: EconomySnapshotResponse = http.call("GET", "/economy", None)?;
+            set(shared, |s| {
+                s.territory = territory.tiles.iter().map(|t| (t.q, t.r)).collect();
+                s.set_economy(economy);
+                s.message = Some(format!("Claimed ({q}, {r}) for {} gold", done.gold_spent));
+            });
+        }
+        Command::Say { body } => {
+            let body = serde_json::to_value(tol_protocol::PostMessageRequest {
+                channel: tol_protocol::ChatChannelDto::Global,
+                body,
+            })
+            .map_err(Failure::net)?;
+            let _: Value = http.call("POST", "/chat/messages", Some(body))?;
+            let social = read_social(http);
+            set(shared, |s| s.social = social);
+        }
+        Command::AcceptOffer { id } => {
+            let _: Value = http.call("POST", &format!("/alliances/proposals/{id}/accept"), None)?;
+            let social = read_social(http);
+            set(shared, |s| {
+                s.social = social;
+                s.message = Some("Alliance formed".into());
+            });
+        }
+        Command::Recruit { troops } => {
+            let body = serde_json::to_value(RecruitRequest { name: None, troops })
+                .map_err(Failure::net)?;
+            let done: ArmyResponse = http.call("POST", "/armies", Some(body))?;
+            let armies: ArmiesResponse = http.call("GET", "/armies", None)?;
+            set(shared, |s| {
+                s.set_economy(done.economy);
+                s.armies = armies.armies;
+                s.message = Some(format!("Recruited {}", done.army.name));
+            });
+        }
+        Command::March { id, q, r } => {
+            let body = serde_json::to_value(MoveArmyRequest { q, r }).map_err(Failure::net)?;
+            let done: MoveDone = http.call("POST", &format!("/armies/{id}/move"), Some(body))?;
+            let armies: ArmiesResponse = http.call("GET", "/armies", None)?;
+            set(shared, |s| {
+                s.armies = armies.armies;
+                s.message = Some(format!("{} marches to ({q}, {r})", done.army.name));
             });
         }
         Command::Collect => {

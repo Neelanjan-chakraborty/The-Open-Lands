@@ -1,10 +1,12 @@
 use std::collections::{HashMap, HashSet};
 
 mod api;
+mod armies;
 mod art;
 mod bake;
 mod camera;
 mod live;
+mod roads;
 mod ui;
 mod workers;
 mod world;
@@ -39,6 +41,8 @@ pub fn main() {
             api::ApiPlugin,
             ui::UiPlugin,
             workers::WorkersPlugin,
+            armies::ArmiesPlugin,
+            roads::RoadsPlugin,
         ))
         .add_systems(Startup, setup)
         .add_systems(
@@ -426,6 +430,57 @@ struct LiveEntity;
 /// when the snapshot's contents change.
 /// The player's own buildings as the server's economy snapshot reports them: built ones, and builds under way
 /// (a foundation for the first 40%, then the rising frame), for when there is no live mirror.
+/// My armies from the API (when there is no live mirror).
+fn session_armies(session: &api::Session) -> Vec<live::LiveArmy> {
+    let mut out: Vec<live::LiveArmy> = session
+        .state
+        .armies
+        .iter()
+        .map(|a| live::LiveArmy {
+            id: a.id.to_string(),
+            q: a.q,
+            r: a.r,
+            dest: a
+                .destination
+                .as_ref()
+                .filter(|_| a.status == tol_model::ArmyStatus::Moving)
+                .map(|d| (d.q, d.r)),
+            unit: if a.troops.cavalry >= a.troops.spearmen && a.troops.cavalry >= a.troops.archers {
+                "cavalry"
+            } else if a.troops.archers > a.troops.spearmen {
+                "archer"
+            } else {
+                "spearman"
+            },
+            mine: true,
+        })
+        .collect();
+    out.extend(
+        session
+            .state
+            .foreign_armies()
+            .into_iter()
+            .map(|a| live::LiveArmy {
+                id: a.id.to_string(),
+                q: a.q,
+                r: a.r,
+                dest: None,
+                unit: if a.troops.cavalry >= a.troops.spearmen
+                    && a.troops.cavalry >= a.troops.archers
+                {
+                    "cavalry"
+                } else if a.troops.archers > a.troops.spearmen {
+                    "archer"
+                } else {
+                    "spearman"
+                },
+                mine: false,
+            }),
+    );
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
+}
+
 fn session_buildings(session: &api::Session) -> Vec<live::LiveBuilding> {
     let Some(e) = &session.state.economy else {
         return Vec::new();
@@ -476,6 +531,18 @@ fn session_buildings(session: &api::Session) -> Vec<live::LiveBuilding> {
             });
         }
     }
+    // Buildings that allies share with me.
+    if let Some(v) = &session.state.vision {
+        out.extend(v.buildings.iter().map(|b| live::LiveBuilding {
+            id: format!("shared-{},{}", b.q, b.r),
+            q: b.q,
+            r: b.r,
+            kind: b.kind,
+            level: b.level,
+            mine: false,
+            state: "built",
+        }));
+    }
     out.sort_by(|a, b| a.id.cmp(&b.id));
     out
 }
@@ -499,7 +566,7 @@ fn sync_live_world(
     let (buildings, armies) = if live_now.connected {
         (live_now.buildings.clone(), live_now.armies.clone())
     } else {
-        (session_buildings(&session), Vec::new())
+        (session_buildings(&session), session_armies(&session))
     };
     if last.0 == buildings && last.1 == armies {
         return;
@@ -519,6 +586,13 @@ fn sync_live_world(
             art::spawn_building(&mut commands, &art, building.kind, building.state, team, at)
         {
             commands.entity(entity).insert(LiveEntity);
+            if let Some(kind) = tol_model::BuildingKind::from_code(building.kind) {
+                commands.entity(entity).insert(ui::BuildingAt {
+                    kind,
+                    q: building.q,
+                    r: building.r,
+                });
+            }
         }
     }
     for army in &armies {
@@ -537,7 +611,7 @@ fn sync_live_world(
         if let Some(entity) = art::spawn_unit(&mut commands, &art, army.unit, "walk", &facing, pos)
         {
             let mut e = commands.entity(entity);
-            e.insert(LiveEntity);
+            e.insert((LiveEntity, armies::ArmyTag(army.id.clone())));
             if army.dest.is_none() {
                 e.insert(art::Paused); // standing still: hold the first frame
             }

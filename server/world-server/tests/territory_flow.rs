@@ -288,8 +288,8 @@ async fn a_province_is_captured_after_occupation_with_its_buildings_and_history(
             b.granted
                 .iter()
                 .copied()
-                .find(|t| *t != b.center && tol_core::hex::distance(*t, tiles[0]) >= 2)
-                .expect("a homeland tile two steps from the farm"),
+                .find(|t| *t != b.center && tol_core::hex::distance(*t, tiles[0]) >= 3)
+                .expect("a homeland tile three steps from the farm"),
             tol_model::BuildingKind::House,
         )
         .await

@@ -9,7 +9,7 @@ use tol_model::{AxialCoord, BuildingKind, TerrainType};
 use crate::hex;
 
 /// Empty tiles required between two buildings' footprints.
-pub const BUFFER: i32 = 1;
+pub const BUFFER: i32 = 0;
 
 /// Footprint radius in tiles: 0 is a single tile, 1 is a seven-tile flower.
 #[must_use]
@@ -141,30 +141,15 @@ mod tests {
     }
 
     #[test]
-    fn buildings_keep_a_gap() {
+    fn buildings_may_stand_side_by_side_but_not_overlap() {
         let cap = AxialCoord::new(0, 0);
         let others = [(BuildingKind::House, AxialCoord::new(5, 5))];
-        let at = |q, r| {
-            first_block(&check(
-                BuildingKind::House,
-                AxialCoord::new(q, r),
-                open,
-                &others,
-                cap,
-            ))
-        };
-        assert_eq!(at(5, 5), Some(Blocked::Occupied));
-        assert_eq!(at(6, 5), Some(Blocked::TooClose));
-        assert_eq!(at(7, 5), None);
-        // A market's flower reaches one tile further, so it needs more room.
-        let big = first_block(&check(
-            BuildingKind::Market,
-            AxialCoord::new(7, 5),
-            open,
-            &others,
-            cap,
-        ));
-        assert_eq!(big, Some(Blocked::TooClose));
+        let at = |kind, q, r| first_block(&check(kind, AxialCoord::new(q, r), open, &others, cap));
+        assert_eq!(at(BuildingKind::House, 5, 5), Some(Blocked::Occupied));
+        assert_eq!(at(BuildingKind::House, 6, 5), None);
+        // A market's flower covers the tile next to the house, so it overlaps there.
+        assert_eq!(at(BuildingKind::Market, 6, 5), Some(Blocked::Occupied));
+        assert_eq!(at(BuildingKind::Market, 7, 5), None);
     }
 
     #[test]

@@ -337,6 +337,16 @@ async fn kingdom_policies_are_ruler_only_recorded_delayed_and_enforced() {
 }
 
 async fn resource_tile(h: &Harness, player: &Player, from: AxialCoord) -> AxialCoord {
+    resource_tile_away(h, player, from, None).await
+}
+
+/// Like `resource_tile`, but at least three steps from `away` (buildings keep a gap).
+async fn resource_tile_away(
+    h: &Harness,
+    player: &Player,
+    from: AxialCoord,
+    away: Option<AxialCoord>,
+) -> AxialCoord {
     h.set_amounts(player.id, 1_000, 1_000, 1_000, 1_000).await;
     for tile in &player.granted {
         for next in hex::neighbors(*tile) {
@@ -344,6 +354,7 @@ async fn resource_tile(h: &Harness, player: &Player, from: AxialCoord) -> AxialC
             let good = generated.is_some_and(|g| g.terrain.is_claimable() && g.resource.is_some());
             if good
                 && hex::distance(next, player.center) >= 2
+                && away.is_none_or(|a| hex::distance(next, a) >= 3)
                 && h.owner(next).await.is_none()
                 && h.can_reach(from, next)
                 && h.service.claim_tile(player.id, next).await.is_ok()
@@ -406,7 +417,7 @@ async fn outposts_extract_cost_upkeep_defend_and_are_limited() {
     );
 
     // A second post is allowed within the cap.
-    let second = resource_tile(&h, &a, b.center).await;
+    let second = resource_tile_away(&h, &a, b.center, Some(post)).await;
     h.set_amounts(a.id, 1_000, 1_000, 1_000, 1_000).await;
     let queued = h
         .service

@@ -12,13 +12,16 @@ use tol_core::{
     placement::{self, Blocked, TileInfo},
     worldgen,
 };
-use tol_model::{AxialCoord, BuildingKind, QueueKind, ResourceKind, TerrainType};
+use tol_model::{
+    ArmyId, ArmyStatus, AxialCoord, BuildingKind, QueueKind, ResourceKind, TerrainType, Troops,
+    UnitKind,
+};
 use tol_protocol::economy::{BuildingDto, QueueItemDto};
 
 use crate::{
     api::{Api, ApiState, Command, Session},
-    art::HEX_SIZE,
-    world::WorldMap,
+    art::{GROUND_Y, HEX_SIZE},
+    world::{WorldMap, tile_pos},
 };
 
 const BAR_H: f32 = 58.0;
@@ -27,6 +30,8 @@ const PANEL_W: f32 = 340.0;
 /// A press that moves less than this (logical px) and ends within `TAP_SECS` is a tap.
 const TAP_SLOP: f32 = 12.0;
 const TAP_SECS: f32 = 0.45;
+/// Troops trained per recruit tap.
+const RECRUIT_SQUAD: i32 = 5;
 
 const INK: Color = Color::srgb(0.96, 0.92, 0.80);
 const DIM: Color = Color::srgb(0.70, 0.66, 0.55);
@@ -41,9 +46,32 @@ pub struct Selected(pub Option<(i32, i32)>);
 #[derive(Resource, Default)]
 struct Placing(Option<BuildingKind>);
 
+/// Whether the world panel (ranking, chat, alliance offers) is open on the left.
+#[derive(Resource, Default)]
+struct WorldPanel(bool);
+
+#[derive(Component)]
+struct WorldRoot;
+
+/// Whether the build menu (the list of buildings to place) is open in the side panel.
+#[derive(Resource, Default)]
+struct BuildMenu(bool);
+
+/// The army being sent somewhere: tap a destination tile to preview the march.
+#[derive(Resource, Default)]
+struct Marching(Option<ArmyId>);
+
 /// True while a press that began on the interface is held; the camera ignores input then.
 #[derive(Resource, Default)]
 pub struct UiBlock(pub bool);
+
+/// Marks a drawn building with the tile it is anchored on, so selecting any tile of its footprint outlines it.
+#[derive(Component)]
+pub struct BuildingAt {
+    pub kind: BuildingKind,
+    pub q: i32,
+    pub r: i32,
+}
 
 #[derive(Component)]
 struct BarText;
@@ -60,7 +88,23 @@ enum Action {
     /// Order the chosen building on the selected tile.
     Place,
     Cancel,
+    /// Claim the selected free tile.
+    Claim,
+    /// Choose an army to send somewhere.
+    PickArmy(ArmyId),
+    /// Confirm the march to the selected tile.
+    March,
+    /// Train a squad of this unit.
+    Recruit(UnitKind),
     Collect,
+    /// Open or close the world panel.
+    ToggleWorld,
+    /// Open the build menu.
+    OpenBuild,
+    /// Say a canned line in the world chat.
+    Say(&'static str),
+    /// Accept an alliance offer.
+    AcceptOffer(uuid::Uuid),
 }
 
 /// A bar that follows a server countdown (construction), filled by `update_progress`.
@@ -88,6 +132,9 @@ impl Plugin for UiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Selected>()
             .init_resource::<Placing>()
+            .init_resource::<Marching>()
+            .init_resource::<BuildMenu>()
+            .insert_resource(WorldPanel(std::env::var_os("TOL_WORLD").is_some()))
             .init_resource::<UiBlock>()
             .add_systems(Startup, setup)
             .add_systems(
@@ -96,9 +143,13 @@ impl Plugin for UiPlugin {
                     pointer,
                     update_bar,
                     update_progress,
+                    outline_selected,
+                    placement_ghost,
                     rebuild_panel,
+                    rebuild_world_panel,
                     draw_overlays,
                     dev_hooks,
+                    dev_army_hooks,
                     hide_title_when_playing,
                 ),
             );
@@ -111,7 +162,7 @@ fn setup(mut commands: Commands, mut gizmo_config: ResMut<GizmoConfigStore>) {
         .config_mut::<DefaultGizmoConfigGroup>()
         .0
         .line
-        .width = 3.0;
+        .width = 2.0;
     commands
         .spawn((
             Node {
@@ -147,27 +198,42 @@ fn setup(mut commands: Commands, mut gizmo_config: ResMut<GizmoConfigStore>) {
                     TextColor(DIM),
                 ));
             });
-            bar.spawn((
-                Tappable {
-                    action: Action::Collect,
-                    enabled: true,
-                },
-                Node {
-                    padding: UiRect::axes(Val::Px(18.0), Val::Px(10.0)),
-                    ..default()
-                },
-                BackgroundColor(BUTTON),
-            ))
-            .with_child((
-                Text::new("Collect"),
-                TextFont::from_font_size(15.0),
-                TextColor(INK),
-            ));
+            bar.spawn(Node {
+                column_gap: Val::Px(10.0),
+                ..default()
+            })
+            .with_children(|buttons| {
+                for (action, label) in [
+                    (Action::OpenBuild, "Build"),
+                    (Action::ToggleWorld, "World"),
+                    (Action::Collect, "Collect"),
+                ] {
+                    buttons
+                        .spawn((
+                            Tappable {
+                                action,
+                                enabled: true,
+                            },
+                            Node {
+                                padding: UiRect::axes(Val::Px(18.0), Val::Px(10.0)),
+                                ..default()
+                            },
+                            BackgroundColor(BUTTON),
+                        ))
+                        .with_child((
+                            Text::new(label),
+                            TextFont::from_font_size(15.0),
+                            TextColor(INK),
+                        ));
+                }
+            });
         });
 }
 
-fn over_ui(pos: Vec2, window_width: f32, panel_open: bool) -> bool {
-    pos.y < BAR_H || (panel_open && pos.x > window_width - PANEL_W)
+fn over_ui(pos: Vec2, window_width: f32, panel_open: bool, world_open: bool) -> bool {
+    pos.y < BAR_H
+        || (panel_open && pos.x > window_width - PANEL_W)
+        || (world_open && pos.x < PANEL_W)
 }
 
 /// Taps select tiles; presses that begin on the interface block the camera.
@@ -183,6 +249,9 @@ fn pointer(
     buttons: Query<(&Tappable, &ComputedNode, &UiGlobalTransform)>,
     mut selected: ResMut<Selected>,
     mut placing: ResMut<Placing>,
+    mut marching: ResMut<Marching>,
+    mut world_panel: ResMut<WorldPanel>,
+    mut menu: ResMut<BuildMenu>,
     mut block: ResMut<UiBlock>,
     mut press: Local<Option<(Vec2, f32, bool)>>,
 ) {
@@ -193,7 +262,7 @@ fn pointer(
     if std::env::var_os("TOL_SCREENSHOT").is_some() {
         return;
     }
-    let panel_open = selected.0.is_some();
+    let panel_open = selected.0.is_some() || menu.0 || placing.0.is_some();
     let now = time.elapsed_secs();
     // The pointer of this frame: a touch if there is one, else the mouse.
     let touch = touches.iter().next();
@@ -207,7 +276,11 @@ fn pointer(
     let held = mouse.pressed(MouseButton::Left) || touch.is_some();
 
     if started && let Some(p) = pos {
-        *press = Some((p, now, over_ui(p, window.width(), panel_open)));
+        *press = Some((
+            p,
+            now,
+            over_ui(p, window.width(), panel_open, world_panel.0),
+        ));
     }
     block.0 = held && press.is_some_and(|(_, _, on_ui)| on_ui);
     if released && let Some((from, at, on_ui)) = press.take() {
@@ -225,8 +298,45 @@ fn pointer(
                 if button.enabled && node.contains_point(*transform, physical) {
                     match (button.action, selected.0) {
                         (Action::Collect, _) => api.send(Command::Collect),
-                        (Action::Pick(kind), _) => placing.0 = Some(kind),
-                        (Action::Cancel, _) => placing.0 = None,
+                        (Action::ToggleWorld, _) => world_panel.0 = !world_panel.0,
+                        (Action::Say(line), _) => api.send(Command::Say {
+                            body: line.to_string(),
+                        }),
+                        (Action::AcceptOffer(id), _) => api.send(Command::AcceptOffer { id }),
+                        (Action::Pick(kind), _) => {
+                            marching.0 = None;
+                            menu.0 = false;
+                            placing.0 = Some(kind);
+                        }
+                        (Action::OpenBuild, _) => {
+                            marching.0 = None;
+                            placing.0 = None;
+                            menu.0 = true;
+                        }
+                        (Action::Cancel, _) => {
+                            placing.0 = None;
+                            marching.0 = None;
+                            menu.0 = false;
+                        }
+                        (Action::PickArmy(id), _) => {
+                            placing.0 = None;
+                            marching.0 = Some(id);
+                        }
+                        (Action::March, Some((q, r))) => {
+                            if let Some(id) = marching.0.take() {
+                                api.send(Command::March { id, q, r });
+                            }
+                        }
+                        (Action::Recruit(kind), _) => {
+                            let mut troops = Troops::default();
+                            match kind {
+                                UnitKind::Spearman => troops.spearmen = RECRUIT_SQUAD,
+                                UnitKind::Archer => troops.archers = RECRUIT_SQUAD,
+                                UnitKind::Cavalry => troops.cavalry = RECRUIT_SQUAD,
+                            }
+                            api.send(Command::Recruit { troops });
+                        }
+                        (Action::Claim, Some((q, r))) => api.send(Command::Claim { q, r }),
                         (Action::Place, Some((q, r))) => {
                             if let Some(kind) = placing.0.take() {
                                 api.send(Command::Build { kind, q, r });
@@ -240,7 +350,7 @@ fn pointer(
             let Ok(point) = cam.viewport_to_world_2d(cam_t, end) else {
                 return;
             };
-            let tile = hex::pixel_to_hex(point.x, point.y, HEX_SIZE);
+            let tile = hex::pixel_to_hex(point.x, point.y / GROUND_Y, HEX_SIZE);
             selected.0 = worldgen::generate_tile(&world.config, tile).map(|_| (tile.q, tile.r));
             if selected.0.is_none() {
                 placing.0 = None;
@@ -374,6 +484,36 @@ fn what_is_at<'a>(s: &'a ApiState, tile: (i32, i32)) -> Here<'a> {
     Here::Nothing
 }
 
+/// Why a tile cannot be claimed, or its gold cost. Mirrors the server's checks the client can know: the server
+/// still decides (it also knows other players' land and protection).
+fn claim_view(s: &ApiState, world: &WorldMap, tile: (i32, i32)) -> Result<i64, &'static str> {
+    let at = AxialCoord::new(tile.0, tile.1);
+    if s.territory.contains(&tile) {
+        return Err("already yours");
+    }
+    if s.foreign_tiles().iter().any(|t| (t.q, t.r) == tile) {
+        return Err("another player holds it");
+    }
+    let generated = worldgen::generate_tile(&world.config, at).ok_or("outside the map")?;
+    if !generated.terrain.is_claimable() {
+        return Err("water cannot be claimed");
+    }
+    if !hex::neighbors(at)
+        .iter()
+        .any(|n| s.territory.contains(&(n.q, n.r)))
+    {
+        return Err("claim land next to your territory");
+    }
+    let bonus = s.economy.as_ref().map_or(0, |e| e.supply_bonus);
+    let distance = s
+        .home
+        .map_or(0, |(q, r)| hex::distance(at, AxialCoord::new(q, r)));
+    if distance > tol_core::rules::max_supply_distance(bonus) {
+        return Err("too far from your supply");
+    }
+    Ok(tol_core::rules::claim_cost((distance - 1).max(0)))
+}
+
 /// Judge placing `kind` anchored on `anchor` with the same rule the server enforces.
 fn evaluate(
     kind: BuildingKind,
@@ -480,38 +620,9 @@ fn button(
     });
 }
 
-/// What the panel was last built for: the selected tile, the building being placed, the data revision.
-type PanelKey = (Option<(i32, i32)>, Option<BuildingKind>, u64);
-
-/// The side panel: inspect a building (construction progress, or health once built), or place a new one.
-#[allow(clippy::too_many_arguments)]
-fn rebuild_panel(
-    mut commands: Commands,
-    selected: Res<Selected>,
-    placing: Res<Placing>,
-    session: Res<Session>,
-    world: Res<WorldMap>,
-    panel: Query<Entity, With<PanelRoot>>,
-    mut last: Local<PanelKey>,
-) {
-    let key = (selected.0, placing.0, session.state.revision);
-    if *last == key {
-        return;
-    }
-    *last = key;
-    for e in &panel {
-        commands.entity(e).despawn();
-    }
-    let Some((q, r)) = selected.0 else {
-        return;
-    };
-    let s = &session.state;
-    let terrain = worldgen::generate_tile(&world.config, AxialCoord::new(q, r))
-        .map_or("Unknown", |t| terrain_name(t.terrain));
-    let mine = s.territory.contains(&(q, r));
-    let here = what_is_at(s, (q, r));
-    let config = EconomyConfig::default();
-    let root = commands
+/// The empty right-hand panel that every tile, building and army view fills in.
+fn spawn_panel_root(commands: &mut Commands) -> Entity {
+    commands
         .spawn((
             PanelRoot,
             Node {
@@ -527,7 +638,100 @@ fn rebuild_panel(
             },
             BackgroundColor(PANEL_BG),
         ))
-        .id();
+        .id()
+}
+
+/// The buildings you can choose to place, with their costs.
+fn build_grid(p: &mut ChildSpawnerCommands, config: &EconomyConfig) {
+    p.spawn(Node {
+        flex_wrap: FlexWrap::Wrap,
+        column_gap: Val::Px(8.0),
+        row_gap: Val::Px(8.0),
+        ..default()
+    })
+    .with_children(|grid| {
+        for kind in BuildingKind::ALL {
+            let size = if placement::radius(kind) > 0 {
+                " (large)"
+            } else {
+                ""
+            };
+            button(
+                grid,
+                Action::Pick(kind),
+                true,
+                &format!("{}{size}", kind_name(kind)),
+                Some(cost_label(config, kind)),
+                Val::Percent(48.0),
+            );
+        }
+    });
+}
+
+/// What the panel was last built for: the selected tile, the building being placed, the data revision.
+type PanelKey = (
+    Option<(i32, i32)>,
+    Option<BuildingKind>,
+    Option<ArmyId>,
+    u64,
+    bool,
+);
+
+/// The side panel: inspect a building (construction progress, or health once built), or place a new one.
+#[allow(clippy::too_many_arguments)]
+fn rebuild_panel(
+    mut commands: Commands,
+    selected: Res<Selected>,
+    placing: Res<Placing>,
+    marching: Res<Marching>,
+    menu: Res<BuildMenu>,
+    session: Res<Session>,
+    world: Res<WorldMap>,
+    panel: Query<Entity, With<PanelRoot>>,
+    mut last: Local<PanelKey>,
+) {
+    let key = (
+        selected.0,
+        placing.0,
+        marching.0,
+        session.state.revision,
+        menu.0,
+    );
+    if *last == key {
+        return;
+    }
+    *last = key;
+    for e in &panel {
+        commands.entity(e).despawn();
+    }
+    // The build menu, or the prompt to tap the map once a building is chosen, take the panel before any tile.
+    if menu.0 || (selected.0.is_none() && placing.0.is_some()) {
+        let config = EconomyConfig::default();
+        let root = spawn_panel_root(&mut commands);
+        commands.entity(root).with_children(|p| {
+            if menu.0 {
+                text_line(p, "Build  (f food, w wood, s stone, g gold)", 16.0, INK);
+                build_grid(p, &config);
+                button(p, Action::Cancel, true, "Close", None, Val::Percent(100.0));
+            } else if let Some(kind) = placing.0 {
+                text_line(p, format!("Placing a {}", kind_name(kind)), 16.0, INK);
+                text_line(p, "Tap the map to put its halo there.", 14.0, DIM);
+                text_line(p, format!("Cost: {}", cost_label(&config, kind)), 13.0, DIM);
+                button(p, Action::Cancel, true, "Cancel", None, Val::Percent(100.0));
+            }
+        });
+        return;
+    }
+    let Some((q, r)) = selected.0 else {
+        return;
+    };
+    let s = &session.state;
+    let terrain = worldgen::generate_tile(&world.config, AxialCoord::new(q, r))
+        .map_or("Unknown", |t| terrain_name(t.terrain));
+    let mine = s.territory.contains(&(q, r));
+    let here = what_is_at(s, (q, r));
+    let config = EconomyConfig::default();
+    let root = spawn_panel_root(&mut commands);
     commands.entity(root).with_children(|p| {
         text_line(
             p,
@@ -539,15 +743,68 @@ fn rebuild_panel(
             INK,
         );
         // Placing a building takes over the panel: verdict first, then the buttons.
+        if let Some(id) = marching.0 {
+            let Some(army) = s.armies.iter().find(|a| a.id == id) else {
+                text_line(p, "That army is gone.", 14.0, DIM);
+                button(p, Action::Cancel, true, "Cancel", None, Val::Percent(100.0));
+                return;
+            };
+            text_line(p, format!("Send {} to ({q}, {r})", army.name), 14.0, INK);
+            let plan = march_plan(army, (q, r), &world);
+            match &plan {
+                Ok((tiles, seconds)) => text_line(
+                    p,
+                    format!(
+                        "{} tiles, about {}:{:02}",
+                        tiles.len(),
+                        seconds / 60,
+                        seconds % 60
+                    ),
+                    14.0,
+                    Color::srgb(0.55, 0.95, 0.55),
+                ),
+                Err(why) => text_line(
+                    p,
+                    format!("Cannot march: {why}."),
+                    14.0,
+                    Color::srgb(1.0, 0.5, 0.45),
+                ),
+            }
+            p.spawn(Node {
+                column_gap: Val::Px(8.0),
+                ..default()
+            })
+            .with_children(|row| {
+                button(
+                    row,
+                    Action::March,
+                    plan.is_ok(),
+                    "March here",
+                    None,
+                    Val::Percent(48.0),
+                );
+                button(
+                    row,
+                    Action::Cancel,
+                    true,
+                    "Cancel",
+                    None,
+                    Val::Percent(48.0),
+                );
+            });
+            text_line(p, "Tap another tile to change the destination.", 13.0, DIM);
+            return;
+        }
         if let Some(kind) = placing.0 {
             let verdict = evaluate(kind, (q, r), s, &world);
             let blocked = placement::first_block(&verdict);
             let (note, colour) = match blocked {
                 None => (
                     format!(
-                        "{} fits here ({} tiles, with a gap around it).",
+                        "{} fits here ({} tile{}).",
                         kind_name(kind),
-                        verdict.len()
+                        verdict.len(),
+                        if verdict.len() == 1 { "" } else { "s" }
                     ),
                     Color::srgb(0.55, 0.95, 0.55),
                 ),
@@ -583,11 +840,106 @@ fn rebuild_panel(
             text_line(p, "Tap another tile to move it.", 13.0, DIM);
             return;
         }
+        // Someone else's land and armies.
+        if let Some(t) = s.foreign_tiles().into_iter().find(|t| (t.q, t.r) == (q, r)) {
+            text_line(
+                p,
+                if t.tile_class == "homeland" {
+                    "Another player's homeland."
+                } else {
+                    "Another player's land."
+                },
+                14.0,
+                Color::srgb(1.0, 0.55, 0.5),
+            );
+        }
+        for army in s
+            .foreign_armies()
+            .into_iter()
+            .filter(|a| (a.q, a.r) == (q, r))
+        {
+            let t = &army.troops;
+            text_line(
+                p,
+                format!(
+                    "Foreign army ({} spear, {} archer, {} cav), {}",
+                    t.spearmen, t.archers, t.cavalry, army.status
+                ),
+                14.0,
+                Color::srgb(1.0, 0.55, 0.5),
+            );
+        }
+        // Armies standing on this tile.
+        for army in s.armies.iter().filter(|a| (a.q, a.r) == (q, r)) {
+            let t = &army.troops;
+            text_line(
+                p,
+                format!(
+                    "{}  ({} spear, {} archer, {} cav)",
+                    army.name, t.spearmen, t.archers, t.cavalry
+                ),
+                14.0,
+                INK,
+            );
+            if army.status == ArmyStatus::Moving
+                && let (Some(from), Some(to)) = (army.departed_at, army.arrives_at)
+            {
+                spawn_progress(p, "Marching", from, to, Color::srgb(0.4, 0.65, 0.95));
+            } else if army.status == ArmyStatus::Idle && army.ready_at <= s.server_now() {
+                button(
+                    p,
+                    Action::PickArmy(army.id),
+                    true,
+                    "Send somewhere",
+                    None,
+                    Val::Percent(100.0),
+                );
+            } else {
+                text_line(p, "Not ready yet.", 13.0, DIM);
+            }
+        }
         match here {
             Here::Capital => {
                 let level = s.economy.as_ref().map_or(1, |e| e.settlement_level);
                 text_line(p, format!("Town hall - level {level}"), 16.0, INK);
                 text_line(p, "Health 100%", 14.0, DIM);
+                text_line(p, format!("Train {RECRUIT_SQUAD} soldiers:"), 14.0, DIM);
+                let military = &config.military;
+                p.spawn(Node {
+                    flex_wrap: FlexWrap::Wrap,
+                    column_gap: Val::Px(8.0),
+                    row_gap: Val::Px(8.0),
+                    ..default()
+                })
+                .with_children(|grid| {
+                    for (kind, name) in [
+                        (UnitKind::Spearman, "Spearmen"),
+                        (UnitKind::Archer, "Archers"),
+                        (UnitKind::Cavalry, "Cavalry"),
+                    ] {
+                        let cost = tol_core::economy::recruit_cost(military, kind, RECRUIT_SQUAD)
+                            .unwrap_or_default();
+                        let sub = [
+                            ("f", cost.food),
+                            ("w", cost.wood),
+                            ("s", cost.stone),
+                            ("g", cost.gold),
+                        ]
+                        .iter()
+                        .filter(|(_, v)| *v > 0)
+                        .map(|(n, v)| format!("{v}{n}"))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                        button(
+                            grid,
+                            Action::Recruit(kind),
+                            true,
+                            name,
+                            Some(sub),
+                            Val::Percent(48.0),
+                        );
+                    }
+                });
             }
             Here::Built(b, upgrade) => {
                 text_line(
@@ -647,43 +999,43 @@ fn rebuild_panel(
             }
             Here::Nothing => {
                 if !mine {
-                    text_line(
-                        p,
-                        "Not your land: claim it from your territory's edge first.",
-                        14.0,
-                        DIM,
-                    );
+                    match claim_view(s, &world, (q, r)) {
+                        Ok(cost) => {
+                            let gold = s.economy.as_ref().map_or(0, |e| {
+                                e.resources
+                                    .iter()
+                                    .find(|x| x.resource == ResourceKind::Gold)
+                                    .map_or(0, |x| x.amount)
+                            });
+                            text_line(p, "Free land next to yours.", 14.0, INK);
+                            text_line(
+                                p,
+                                format!("Claim cost: {cost} gold  (you have {gold})"),
+                                13.0,
+                                DIM,
+                            );
+                            button(
+                                p,
+                                Action::Claim,
+                                gold >= cost,
+                                "Claim this tile",
+                                Some(format!("{cost} gold")),
+                                Val::Percent(100.0),
+                            );
+                        }
+                        Err(why) => text_line(p, format!("Cannot claim: {why}."), 14.0, DIM),
+                    }
                     return;
                 }
-                text_line(
+                text_line(p, "Empty ground.", 14.0, DIM);
+                button(
                     p,
-                    "Pick a building  (f food, w wood, s stone, g gold):",
-                    14.0,
-                    DIM,
+                    Action::OpenBuild,
+                    true,
+                    "Build...",
+                    None,
+                    Val::Percent(100.0),
                 );
-                p.spawn(Node {
-                    flex_wrap: FlexWrap::Wrap,
-                    column_gap: Val::Px(8.0),
-                    row_gap: Val::Px(8.0),
-                    ..default()
-                })
-                .with_children(|grid| {
-                    for kind in BuildingKind::ALL {
-                        let size = if placement::radius(kind) > 0 {
-                            " (large)"
-                        } else {
-                            ""
-                        };
-                        button(
-                            grid,
-                            Action::Pick(kind),
-                            true,
-                            &format!("{}{size}", kind_name(kind)),
-                            Some(cost_label(&config, kind)),
-                            Val::Percent(48.0),
-                        );
-                    }
-                });
             }
         }
     });
@@ -714,89 +1066,271 @@ fn update_progress(
     }
 }
 
-fn hex_ring(centre: Vec2, radius: f32) -> [Vec2; 7] {
-    std::array::from_fn(|k| {
-        let a = std::f32::consts::FRAC_PI_6 + std::f32::consts::FRAC_PI_3 * (k % 6) as f32;
-        centre + Vec2::new(a.cos(), a.sin()) * radius
-    })
+/// The march an army would make to `to` (the tiles it enters and the travel seconds), by the server's own rule.
+fn march_plan(
+    army: &tol_protocol::military::ArmyDto,
+    to: (i32, i32),
+    world: &WorldMap,
+) -> Result<(Vec<AxialCoord>, i64), &'static str> {
+    let military = EconomyConfig::default().military;
+    let from = AxialCoord::new(army.q, army.r);
+    let dest = AxialCoord::new(to.0, to.1);
+    if from == dest {
+        return Err("it is already there");
+    }
+    let generated = worldgen::generate_tile(&world.config, dest).ok_or("outside the map")?;
+    if tol_core::combat::movement_cost_percent(generated.terrain).is_none() {
+        return Err("that ground is impassable");
+    }
+    let speed = UnitKind::ALL
+        .iter()
+        .filter(|k| army.troops.get(**k) > 0)
+        .filter_map(|k| military.unit(*k).map(|u| u.speed_percent))
+        .min()
+        .unwrap_or(100);
+    tol_core::pathfinding::find_path(
+        &world.config,
+        from,
+        dest,
+        military.max_move_distance,
+        military.seconds_per_tile,
+        speed,
+    )
+    .map(|p| (p.tiles, p.seconds))
+    .ok_or("too far or no route")
 }
 
-/// A hex drawn as a glowing prism so it reads as a volume standing on the ground in the oblique view: the
-/// ground ring, a lifted top ring, and posts on the corners that are not shared with another prism of the set.
-fn draw_prism(
-    gizmos: &mut Gizmos,
-    centre: Vec2,
-    all: &[Vec2],
-    height: f32,
-    colour: (f32, f32, f32),
-    alpha: f32,
+/// The building being placed, drawn translucent on the tapped tile: green where it fits, red where it does not.
+#[derive(Component)]
+struct PlacementGhost;
+
+/// What the ghost was last drawn for: the building, its tile, and whether it fits.
+type GhostKey = Option<(BuildingKind, (i32, i32), bool)>;
+
+#[allow(clippy::too_many_arguments)]
+fn placement_ghost(
+    mut commands: Commands,
+    art: Option<Res<crate::art::Art>>,
+    placing: Res<Placing>,
+    selected: Res<Selected>,
+    session: Res<Session>,
+    world: Res<WorldMap>,
+    ghosts: Query<Entity, With<PlacementGhost>>,
+    mut last: Local<GhostKey>,
 ) {
-    let (r, g, b) = colour;
-    let at = |a: f32| Color::srgba(r, g, b, (a * alpha).clamp(0.0, 1.0));
-    let lift = Vec2::new(0.0, height);
-    let ground = hex_ring(centre, HEX_SIZE * 0.97);
-    gizmos.linestrip_2d(ground, at(0.9));
-    gizmos.linestrip_2d(hex_ring(centre, HEX_SIZE * 0.80), at(0.35));
-    gizmos.linestrip_2d(hex_ring(centre, HEX_SIZE * 0.62), at(0.18));
-    let top = hex_ring(centre + lift, HEX_SIZE * 0.97);
-    gizmos.linestrip_2d(top, at(0.75));
-    gizmos.linestrip_2d(hex_ring(centre + lift * 0.5, HEX_SIZE * 0.97), at(0.25));
-    for corner in ground.into_iter().take(6) {
-        let shared = all
+    let Some(art) = art else {
+        return;
+    };
+    let want = placing.0.zip(selected.0).map(|(kind, tile)| {
+        let ok = placement::first_block(&evaluate(kind, tile, &session.state, &world)).is_none();
+        (kind, tile, ok)
+    });
+    if *last == want {
+        return;
+    }
+    *last = want;
+    for e in &ghosts {
+        commands.entity(e).despawn();
+    }
+    if let Some((kind, tile, ok)) = want {
+        let tint = if ok {
+            Color::srgba(0.55, 1.0, 0.55, 0.72)
+        } else {
+            Color::srgba(1.0, 0.45, 0.4, 0.72)
+        };
+        let index = BuildingKind::ALL
             .iter()
-            .filter(|c| c.distance(corner) < HEX_SIZE * 1.02)
-            .count();
-        if shared < 3 {
-            gizmos.line_2d(corner, corner + lift, at(0.7));
+            .position(|k| *k == kind)
+            .unwrap_or(0);
+        if let Some(e) =
+            crate::art::spawn_ghost(&mut commands, &art, index as i16, tint, tile_pos(tile))
+        {
+            commands.entity(e).insert(PlacementGhost);
         }
     }
 }
 
+/// Show the silhouette outline of the building whose footprint contains the selected tile.
+fn outline_selected(
+    selected: Res<Selected>,
+    placing: Res<Placing>,
+    buildings: Query<(&BuildingAt, &Children)>,
+    mut outlines: Query<&mut Visibility, With<crate::art::SelectOutline>>,
+) {
+    for (at, children) in &buildings {
+        let on = placing.0.is_none()
+            && selected.0.is_some_and(|(q, r)| {
+                placement::footprint(at.kind, AxialCoord::new(at.q, at.r))
+                    .contains(&AxialCoord::new(q, r))
+            });
+        let want = if on {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        for child in children.iter() {
+            if let Ok(mut v) = outlines.get_mut(child) {
+                v.set_if_neq(want);
+            }
+        }
+    }
+}
+
+fn hex_ring(centre: Vec2, radius: f32) -> [Vec2; 7] {
+    std::array::from_fn(|k| {
+        let a = std::f32::consts::FRAC_PI_6 + std::f32::consts::FRAC_PI_3 * (k % 6) as f32;
+        centre + Vec2::new(a.cos(), a.sin() * GROUND_Y) * radius
+    })
+}
+
+/// A soft glowing ellipse on the ground (squashed like the ground itself): the halo of a building being
+/// placed. `scale` is in tiles of reach (1.0 = one tile).
+fn draw_halo(gizmos: &mut Gizmos, centre: Vec2, scale: f32, colour: (f32, f32, f32), alpha: f32) {
+    let (r, g, b) = colour;
+    let base = Vec2::new(HEX_SIZE * 1.6 * scale, HEX_SIZE * 1.6 * scale * GROUND_Y);
+    let iso = Isometry2d::from_translation(centre);
+    for (k, a) in [
+        (1.24, 0.30),
+        (1.12, 0.60),
+        (1.0, 1.0),
+        (0.9, 0.7),
+        (0.78, 0.55),
+        (0.66, 0.45),
+        (0.54, 0.38),
+        (0.42, 0.32),
+        (0.30, 0.26),
+        (0.18, 0.2),
+    ] {
+        gizmos.ellipse_2d(
+            iso,
+            base * k,
+            Color::srgba(r, g, b, (a * alpha).clamp(0.0, 1.0)),
+        );
+    }
+}
+
+/// The edges between `tiles` and everything outside them: the outline of a region of hexes, as ground segments.
+fn region_outline(tiles: &std::collections::HashSet<(i32, i32)>) -> Vec<(Vec2, Vec2)> {
+    let mut out = Vec::new();
+    for &(q, r) in tiles {
+        let c = AxialCoord::new(q, r);
+        let corners = hex_ring(tile_pos((q, r)), HEX_SIZE);
+        for n in hex::neighbors(c) {
+            if tiles.contains(&(n.q, n.r)) {
+                continue;
+            }
+            // The shared edge is the pair of corners nearest the midpoint towards that neighbour.
+            let mid = (tile_pos((q, r)) + tile_pos((n.q, n.r))) * 0.5;
+            let mut best = (f32::MAX, 0);
+            for k in 0..6 {
+                let d = ((corners[k] + corners[k + 1]) * 0.5).distance(mid);
+                if d < best.0 {
+                    best = (d, k);
+                }
+            }
+            out.push((corners[best.1], corners[best.1 + 1]));
+        }
+    }
+    out
+}
+
+/// Region outlines cached for the data revision they were built from.
+type Outlines = (u64, Vec<(Vec2, Vec2)>, Vec<(Vec2, Vec2)>);
+
+#[allow(clippy::too_many_arguments)]
 fn draw_overlays(
     mut gizmos: Gizmos,
     time: Res<Time>,
     selected: Res<Selected>,
     placing: Res<Placing>,
+    marching: Res<Marching>,
     session: Res<Session>,
     world: Res<WorldMap>,
+    mut outlines: Local<Outlines>,
 ) {
-    let gold = Color::srgba(0.98, 0.80, 0.30, 0.55);
-    for &(q, r) in &session.state.territory {
-        let (x, y) = hex::hex_to_pixel(AxialCoord::new(q, r), HEX_SIZE);
-        gizmos.linestrip_2d(hex_ring(Vec2::new(x, y), HEX_SIZE * 0.96), gold);
+    // Your land and other players' land in sight are drawn as outlines of the whole region (not tile by tile),
+    // rebuilt only when the data changes.
+    if outlines.0 != session.state.revision {
+        let foreign: std::collections::HashSet<(i32, i32)> = session
+            .state
+            .foreign_tiles()
+            .iter()
+            .map(|t| (t.q, t.r))
+            .collect();
+        *outlines = (
+            session.state.revision,
+            region_outline(&session.state.territory),
+            region_outline(&foreign),
+        );
+    }
+    let t = time.elapsed_secs();
+    // Placing on ground that is not yours: the outline of your land flashes red.
+    let mut flash = false;
+    let mut halo: Option<(Vec2, f32, bool)> = None;
+    if let (Some(kind), Some((q, r))) = (placing.0, selected.0) {
+        let verdict = evaluate(kind, (q, r), &session.state, &world);
+        flash = verdict
+            .iter()
+            .any(|(_, b)| matches!(b, Some(Blocked::NotOwned)));
+        let reach = if placement::radius(kind) > 0 {
+            2.2
+        } else {
+            1.0
+        };
+        halo = Some((
+            tile_pos((q, r)),
+            reach,
+            placement::first_block(&verdict).is_none(),
+        ));
+    }
+    let own = if flash {
+        Color::srgba(1.0, 0.2, 0.15, 0.35 + 0.65 * (0.5 + 0.5 * (t * 14.0).sin()))
+    } else {
+        Color::srgba(0.98, 0.80, 0.30, 0.30)
+    };
+    for &(a, b) in &outlines.1 {
+        gizmos.line_2d(a, b, own);
+    }
+    for &(a, b) in &outlines.2 {
+        gizmos.line_2d(a, b, Color::srgba(0.9, 0.25, 0.2, 0.28));
+    }
+    if let Some((centre, reach, ok)) = halo {
+        let pulse = 0.85 + 0.15 * (t * 3.0).sin();
+        let colour = if ok {
+            (0.30, 0.90, 0.35)
+        } else {
+            (0.95, 0.25, 0.22)
+        };
+        draw_halo(&mut gizmos, centre, reach, colour, pulse);
+        return;
     }
     let Some((q, r)) = selected.0 else {
         return;
     };
-    let centre_of = |c: AxialCoord| {
-        let (x, y) = hex::hex_to_pixel(c, HEX_SIZE);
-        Vec2::new(x, y)
-    };
-    let Some(kind) = placing.0 else {
-        let c = centre_of(AxialCoord::new(q, r));
-        draw_prism(&mut gizmos, c, &[c], HEX_SIZE * 0.35, (1.0, 1.0, 1.0), 1.0);
+    // A march preview: the route as a blue line with a halo on the destination.
+    if let Some(id) = marching.0 {
+        if let Some(army) = session.state.armies.iter().find(|a| a.id == id) {
+            let dest = tile_pos((q, r));
+            match march_plan(army, (q, r), &world) {
+                Ok((tiles, _)) => {
+                    let mut points = vec![tile_pos((army.q, army.r))];
+                    points.extend(tiles.iter().map(|t| tile_pos((t.q, t.r))));
+                    gizmos.linestrip_2d(points, Color::srgba(0.4, 0.65, 0.98, 0.95));
+                    draw_halo(&mut gizmos, dest, 0.7, (0.4, 0.65, 0.98), 1.0);
+                }
+                Err(_) => draw_halo(&mut gizmos, dest, 0.7, (0.95, 0.25, 0.22), 1.0),
+            }
+        }
         return;
-    };
-    // The footprint volume: green where it fits, red on every tile that blocks it, softly pulsing.
-    let verdict = evaluate(kind, (q, r), &session.state, &world);
-    let all_ok = placement::first_block(&verdict).is_none();
-    let pulse = 0.8 + 0.2 * (time.elapsed_secs() * 3.0).sin();
-    let centres: Vec<Vec2> = verdict.iter().map(|(c, _)| centre_of(*c)).collect();
-    for ((_, blocked), centre) in verdict.iter().zip(&centres) {
-        let colour = match (blocked, all_ok) {
-            (Some(_), _) => (0.95, 0.25, 0.22),
-            (None, true) => (0.30, 0.90, 0.35),
-            (None, false) => (0.55, 0.75, 0.50),
-        };
-        draw_prism(
-            &mut gizmos,
-            *centre,
-            &centres,
-            HEX_SIZE * 0.75,
-            colour,
-            pulse,
-        );
     }
+    // A selected building is outlined on its own silhouette instead (`outline_selected`).
+    if matches!(
+        what_is_at(&session.state, (q, r)),
+        Here::Built(..) | Here::Constructing(_)
+    ) {
+        return;
+    }
+    draw_halo(&mut gizmos, tile_pos((q, r)), 0.7, (1.0, 1.0, 1.0), 0.8);
 }
 
 /// Once signed in the title card goes (it is only there while connecting).
@@ -837,6 +1371,12 @@ fn dev_hooks(
         return;
     }
     *step = 2;
+    if let Ok(v) = std::env::var("TOL_CLAIM") {
+        let n: Vec<i32> = v.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+        if n.len() == 2 {
+            api.send(Command::Claim { q: n[0], r: n[1] });
+        }
+    }
     if let Ok(name) = std::env::var("TOL_ARM")
         && let Some(kind) = BuildingKind::ALL
             .iter()
@@ -855,4 +1395,151 @@ fn dev_hooks(
             r: tile.1,
         });
     }
+}
+
+/// `TOL_RECRUIT=spearman|archer|cavalry` trains a squad once signed in; `TOL_MARCH=q,r` then sends the first
+/// idle army there (for checking the march without a pointer).
+fn dev_army_hooks(session: Res<Session>, api: Res<Api>, mut step: Local<u8>) {
+    if *step >= 2 || !session.state.signed_in || session.state.economy.is_none() {
+        return;
+    }
+    if *step == 0 {
+        *step = 1;
+        if let Ok(line) = std::env::var("TOL_SAY") {
+            api.send(Command::Say { body: line });
+        }
+        if let Ok(name) = std::env::var("TOL_RECRUIT") {
+            let mut troops = Troops::default();
+            match name.to_lowercase().as_str() {
+                "archer" => troops.archers = RECRUIT_SQUAD,
+                "cavalry" => troops.cavalry = RECRUIT_SQUAD,
+                _ => troops.spearmen = RECRUIT_SQUAD,
+            }
+            api.send(Command::Recruit { troops });
+        }
+        return;
+    }
+    let Ok(v) = std::env::var("TOL_MARCH") else {
+        *step = 2;
+        return;
+    };
+    let n: Vec<i32> = v.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+    if let (2, Some(army)) = (
+        n.len(),
+        session
+            .state
+            .armies
+            .iter()
+            .find(|a| a.status == ArmyStatus::Idle),
+    ) {
+        api.send(Command::March {
+            id: army.id,
+            q: n[0],
+            r: n[1],
+        });
+        *step = 2;
+    }
+}
+
+const CHAT_LINES: [&str; 4] = ["Hello!", "Peace?", "Good luck", "Need allies"];
+
+/// The left-hand world panel: territory ranking, recent chat with canned lines (text entry is not built yet),
+/// and alliance offers waiting for an answer.
+fn rebuild_world_panel(
+    mut commands: Commands,
+    open: Res<WorldPanel>,
+    session: Res<Session>,
+    panel: Query<Entity, With<WorldRoot>>,
+    mut last: Local<(bool, u64)>,
+) {
+    let key = (open.0, session.state.revision);
+    if *last == key {
+        return;
+    }
+    *last = key;
+    for e in &panel {
+        commands.entity(e).despawn();
+    }
+    if !open.0 {
+        return;
+    }
+    let social = &session.state.social;
+    commands
+        .spawn((
+            WorldRoot,
+            Node {
+                position_type: PositionType::Absolute,
+                top: Val::Px(BAR_H),
+                left: Val::Px(0.0),
+                bottom: Val::Px(0.0),
+                width: Val::Px(PANEL_W),
+                padding: UiRect::all(Val::Px(10.0)),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(6.0),
+                overflow: Overflow::clip(),
+                ..default()
+            },
+            BackgroundColor(PANEL_BG),
+        ))
+        .with_children(|p| {
+            text_line(p, "Territory ranking", 16.0, INK);
+            match &social.board {
+                Some(board) => {
+                    for e in &board.entries {
+                        text_line(
+                            p,
+                            format!("{}. {}  -  {}", e.rank, e.name, e.score),
+                            13.0,
+                            DIM,
+                        );
+                    }
+                    if let Some(me) = &board.me {
+                        text_line(p, format!("You: #{}  -  {}", me.rank, me.score), 13.0, INK);
+                    }
+                }
+                None => text_line(p, "(not loaded)", 13.0, DIM),
+            }
+            if !social.offers.is_empty() {
+                text_line(p, "Alliance offers", 16.0, INK);
+                for offer in &social.offers {
+                    if offer.status != "pending" {
+                        continue;
+                    }
+                    button(
+                        p,
+                        Action::AcceptOffer(offer.id),
+                        true,
+                        &format!("Accept {}h pact", offer.term_hours),
+                        Some(format!(
+                            "from {}",
+                            &offer.proposer_player_id.to_string()[..8]
+                        )),
+                        Val::Percent(100.0),
+                    );
+                }
+            }
+            text_line(p, "World chat", 16.0, INK);
+            for m in social.chat.iter().rev().take(6).rev() {
+                let who = social
+                    .board
+                    .as_ref()
+                    .and_then(|b| b.entries.iter().find(|e| e.player_id == m.sender_player_id))
+                    .map_or_else(
+                        || m.sender_player_id.to_string()[..6].to_string(),
+                        |e| e.name.clone(),
+                    );
+                text_line(p, format!("{who}: {}", m.body), 13.0, DIM);
+            }
+            p.spawn(Node {
+                flex_wrap: FlexWrap::Wrap,
+                column_gap: Val::Px(8.0),
+                row_gap: Val::Px(8.0),
+                ..default()
+            })
+            .with_children(|row| {
+                for line in CHAT_LINES {
+                    button(row, Action::Say(line), true, line, None, Val::Percent(48.0));
+                }
+            });
+        });
 }
