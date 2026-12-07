@@ -4,6 +4,8 @@
 //! durations, and starting state without duplicating magic numbers. The server
 //! remains authoritative even when the client uses the same configuration.
 
+pub mod achievements;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tol_model::{BuildingKind, ResourceInventory, ResourceKind, ResourceStock, UnitKind};

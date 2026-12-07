@@ -296,3 +296,13 @@ Outposts need no table: they are `buildings` rows of kind 6 (the extracted resou
 `respawn_at`. `tile_traffic (world_id, q, r, wear, updated_at)` counts crossings by marching armies; the stored wear is
 as of `updated_at` and decays with `tol_core::traffic::HALF_LIFE_SECS` when read. Rollbacks: `database/rollbacks/0018_down.sql`,
 `0019_down.sql`.
+
+## Profile, names, achievements, account links (migration 0020)
+
+`players` gains `name_key` (the skeleton of the display name, UNIQUE where not null: it makes a name claim race-safe),
+`name_set`, `name_changed_at`, `title`, `avatar`, `bio` (at most 80 characters) and `tutorial_step` (0-100).
+`player_achievements (player_id, achievement_id, tier, claimed_at)` has one row per claimed tier (its primary key makes a
+claim idempotent); progress itself is never stored but derived from `game_events` (new index `(player_id, event_type)`),
+`world_tiles`, `battle_participants` and `settlements`. `account_links (user_id, provider, subject)` holds the linked
+Google Play Games account (one per user, `(provider, subject)` unique). `users.deleted_at` marks an anonymized account.
+Rollback: `database/rollbacks/0020_down.sql`.

@@ -198,6 +198,7 @@ async fn boot(
         rate_limit_per_second: 1_000,
         rate_limit_burst: 1_000,
         log_json: false,
+        google: tol_api::auth::google::GoogleMode::Dev,
         mirror,
     };
     let app = tol_api::app(AppState::new(

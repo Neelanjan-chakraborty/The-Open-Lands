@@ -36,6 +36,8 @@ pub enum AppError {
     #[error(transparent)]
     Social(#[from] tol_world::SocialError),
     #[error(transparent)]
+    Profile(#[from] tol_world::ProfileError),
+    #[error(transparent)]
     Ally(#[from] tol_world::AllyError),
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
@@ -117,6 +119,7 @@ impl AppError {
             Self::Conquest(error) => conquest_status(error),
             Self::Kingdom(error) => kingdom_status(error),
             Self::Social(error) => social_status(error),
+            Self::Profile(error) => profile_status(error),
             Self::Ally(error) => ally_status(error),
             Self::World(_) | Self::Internal(_) => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR")
@@ -168,6 +171,10 @@ impl AppError {
                 }
                 other => other.to_string(),
             },
+            Self::Profile(tol_world::ProfileError::Database(_)) => {
+                "an internal error occurred".to_string()
+            }
+            Self::Profile(error) => error.to_string(),
             Self::Social(error) => match error {
                 tol_world::SocialError::Database(_) | tol_world::SocialError::Corrupt(_) => {
                     "an internal error occurred".to_string()
@@ -271,6 +278,20 @@ fn ally_status(error: &tol_world::AllyError) -> (StatusCode, &'static str) {
         E::TileNotOwned => (StatusCode::FORBIDDEN, "TILE_NOT_OWNED"),
         E::NoSettlement => (StatusCode::NOT_FOUND, "SETTLEMENT_NOT_FOUND"),
         E::BadRadius => (StatusCode::UNPROCESSABLE_ENTITY, "BAD_RADIUS"),
+        E::Database(_) => (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR"),
+    }
+}
+
+fn profile_status(error: &tol_world::ProfileError) -> (StatusCode, &'static str) {
+    use tol_world::ProfileError as E;
+    match error {
+        E::InvalidName(_) => (StatusCode::UNPROCESSABLE_ENTITY, "INVALID_NAME"),
+        E::NameTaken => (StatusCode::CONFLICT, "NAME_TAKEN"),
+        E::NameCooldown(_) => (StatusCode::CONFLICT, "NAME_COOLDOWN"),
+        E::NotFound => (StatusCode::NOT_FOUND, "PLAYER_NOT_FOUND"),
+        E::UnknownAchievement => (StatusCode::NOT_FOUND, "UNKNOWN_ACHIEVEMENT"),
+        E::NothingToClaim => (StatusCode::CONFLICT, "NOTHING_TO_CLAIM"),
+        E::InvalidProfile(_) => (StatusCode::UNPROCESSABLE_ENTITY, "INVALID_PROFILE"),
         E::Database(_) => (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR"),
     }
 }

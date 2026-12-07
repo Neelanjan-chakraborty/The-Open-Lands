@@ -617,3 +617,32 @@ been taken.
 - `GET /harvested?q=&r=&radius=` — props near a tile that have not grown back, with `respawn_at`.
 - `GET /traffic?q=&r=&radius=` — desire paths: tiles marching armies keep crossing, with their current wear (decays with
   a 3-day half-life; shown from wear 2, fully from 16). Every ordered march adds one crossing to each tile it walks.
+
+## Names, profile, achievements, Google sign-in (migration 0020)
+
+All need the bearer token except `/auth/config` and `/auth/google/login`.
+
+- `GET /names/check?name=` → `{ valid, available, reason?, suggestions[] }`. Rules (`tol_core::names`): 3-16 characters,
+  letters, digits, `_` and single spaces, starting with a letter, no run of more than 3 equal characters, not reserved
+  (`guest…`, `admin`, …) or blocked. A name is unique by its *skeleton* (lower case, `0→o 1/i→l 3→e 4→a 5→s 7→t`,
+  separators removed, `rn→m`, `vv→w`, repeats collapsed), so `Neel`, `NEEL`, `Ne_el` and `NeeI` are one name.
+- `POST /player/name` `{ name }` → `200`, `422 INVALID_NAME`, `409 NAME_TAKEN` (the UNIQUE index on `players.name_key`
+  decides a race), `409 NAME_COOLDOWN` (the first choice is free, then once every 7 days). Sets `display_name`, which
+  chat, the feed and the leaderboards already show.
+- `GET /profile`, `PUT /profile` `{ avatar?, bio?, title? }` (avatar 0-11, bio at most 80 characters, a title must be
+  earned; `""` takes it off) → `{ player_id, display_name, name_set, title, avatar, bio, tutorial_step, joined, stats,
+  titles[], google_linked, claimable }`.
+- `POST /profile/tutorial` `{ step }` (0-100, only moves forward; 100 = finished) → the profile.
+- `GET /players/{id}/profile` → the public view: name, title, avatar, bio, joined, stats and up to three featured
+  achievements.
+- `GET /achievements` → every achievement and milestone with `progress`, `tiers[{ threshold, reward, title, claimed }]`.
+  Progress is derived (harvests, completed buildings, tiles owned, troops trained, battles won, town hall level, name,
+  walkthrough). `POST /achievements/{id}/claim` pays every reached, unclaimed tier once (through `refund`, so overflow
+  waits in your claims) → `{ reward, tier, title }`; `409 NOTHING_TO_CLAIM` when there is nothing.
+- `DELETE /player` → `204`: the login stops working, the name is freed and the profile wiped; land and history stay
+  under "Former player". (Tokens already issued live until they expire.)
+- `GET /auth/config` → `{ google }`. `POST /profile/google` `{ code }` links the signed-in account to a Google Play
+  Games account (`409` if that Google account belongs to another player); `POST /auth/google/login` `{ code }` → the
+  usual `AuthResponse` for the linked player (`404` if none). `GOOGLE_AUTH_MODE` is `off` (default), `dev` (a code
+  `dev:<subject>` is accepted as that subject) or `live` (`GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`: the Play Games
+  server auth code is exchanged at Google; needs a configured Play Console project and is not covered by tests).

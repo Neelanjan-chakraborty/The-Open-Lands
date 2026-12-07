@@ -16,6 +16,7 @@ mod military;
 mod mirror;
 mod outbox;
 mod policy;
+mod profile;
 mod record;
 mod service;
 mod social;
@@ -40,6 +41,10 @@ pub use military::RecruitOutcome;
 pub use mirror::{Discrepancy, ENTITIES, Mirror, MirrorReport, ReconcileError, canonical, digest};
 pub use outbox::{DispatchReport, LogSink, OutboxSink};
 pub use policy::{PolicyLogRow, PolicyView};
+pub use profile::{
+    AchievementClaim, AchievementView, NameCheck, ProfileError, ProfileView, PublicView, Stats,
+    TierView,
+};
 pub use record::WorldRecord;
 pub use service::{ClaimOutcome, FoundSettlementOutcome, WorldService};
 pub use social::{AllianceProposalRow, AllianceRow, Board, ChatRow, ChatTarget, LeaderboardEntry};

@@ -10,6 +10,7 @@ pub mod error;
 pub mod harvest;
 pub mod military;
 pub mod player;
+pub mod profile;
 pub mod social;
 pub mod territory;
 pub mod world;

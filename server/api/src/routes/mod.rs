@@ -23,6 +23,7 @@ pub mod health;
 pub mod live;
 pub mod military;
 pub mod player;
+pub mod profile;
 pub mod social;
 pub mod territory;
 pub mod world;
@@ -64,7 +65,21 @@ fn api_routes() -> Router<AppState> {
     Router::new()
         .route("/auth/register", post(auth::register))
         .route("/auth/login", post(auth::login))
+        .route("/auth/config", get(profile::auth_config))
+        .route("/auth/google/login", post(profile::google_login))
         .route("/player/profile", get(player::profile))
+        .route(
+            "/profile",
+            get(profile::my_profile).put(profile::update_profile),
+        )
+        .route("/profile/tutorial", post(profile::set_tutorial))
+        .route("/profile/google", post(profile::google_link))
+        .route("/players/{id}/profile", get(profile::public_profile))
+        .route("/names/check", get(profile::check_name))
+        .route("/player/name", post(profile::set_name))
+        .route("/player", delete(profile::delete_account))
+        .route("/achievements", get(profile::achievements))
+        .route("/achievements/{id}/claim", post(profile::claim))
         .route("/player/resources", get(economy::resources))
         .route("/economy", get(economy::snapshot))
         .route("/economy/collect", post(economy::collect))

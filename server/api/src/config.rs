@@ -18,6 +18,8 @@ pub struct AppConfig {
     pub rate_limit_per_second: u64,
     pub rate_limit_burst: u32,
     pub log_json: bool,
+    /// Google Play Games sign-in (off unless configured).
+    pub google: crate::auth::google::GoogleMode,
     /// Present only when the SpacetimeDB mirror is enabled for clients.
     pub mirror: Option<MirrorLink>,
 }
@@ -110,6 +112,7 @@ impl AppConfig {
             rate_limit_per_second: parse_env("RATE_LIMIT_PER_SECOND", 20_u64)?,
             rate_limit_burst: parse_env("RATE_LIMIT_BURST", 40_u32)?,
             log_json: parse_env("LOG_JSON", false)?,
+            google: crate::auth::google::GoogleMode::from_env()?,
             mirror: MirrorLink::from_env()?,
         })
     }

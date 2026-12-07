@@ -7,6 +7,7 @@
 pub mod combat;
 pub mod economy;
 pub mod hex;
+pub mod names;
 pub mod pathfinding;
 pub mod placement;
 pub mod policy;
