@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 mod art;
+mod bake;
 mod camera;
 mod live;
 mod world;
@@ -19,7 +20,7 @@ use world::{WorldMap, tile_pos};
 #[bevy_main]
 pub fn main() {
     App::new()
-        .insert_resource(ClearColor(Color::srgb(0.035, 0.048, 0.042)))
+        .insert_resource(ClearColor(bake::MIST))
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "The Open Lands".to_string(),
@@ -34,10 +35,18 @@ pub fn main() {
         .add_systems(
             Update,
             (
-                world::stream_tiles,
-                art::bake_tiles,
+                bake::prepare_source,
+                bake::start_jobs,
+                bake::finish_jobs,
+                bake::drift_clouds,
+            )
+                .chain(),
+        )
+        .add_systems(
+            Update,
+            (
+                world::stream_chunks,
                 art::fade_in,
-                art::drift_clouds,
                 art::animate,
                 live::hud,
                 tint_owned_tiles,
@@ -45,6 +54,7 @@ pub fn main() {
                 showcase,
                 sync_live_world,
                 screenshot_when_asked,
+                pan_test,
             ),
         )
         .run();
@@ -84,7 +94,8 @@ pub(crate) fn setup(
     commands.insert_resource(camera::Bounds(WorldMap::new(config.clone()).bounds()));
     commands.insert_resource(WorldMap::new(config));
     commands.insert_resource(art::Art::load(&assets, &mut images));
-    commands.insert_resource(art::PendingTiles::default());
+    commands.insert_resource(bake::PendingChunks::default());
+    commands.insert_resource(bake::Bake::default());
     commands.insert_resource(world::Blockers::default());
     commands.insert_resource(Overlays {
         mesh: meshes.add(build_hex_mesh(HEX_SIZE * 0.6)),
@@ -267,7 +278,7 @@ fn showcase(
     art: Option<Res<art::Art>>,
     start: Option<Res<Start>>,
     world: Res<WorldMap>,
-    pending: Res<art::PendingTiles>,
+    bake: Res<bake::Bake>,
     mut blockers: ResMut<world::Blockers>,
     props: Query<(Entity, &art::Prop)>,
     mut done: Local<bool>,
@@ -275,11 +286,7 @@ fn showcase(
     let (Some(art), Some(start)) = (art, start) else {
         return;
     };
-    if *done
-        || option_env!("TOL_LIVE_MAC").is_some()
-        || world.spawned.len() < 80
-        || !pending.0.is_empty()
-    {
+    if *done || option_env!("TOL_LIVE_MAC").is_some() || world.spawned.len() < 6 || bake.busy() {
         return;
     }
     *done = true;
@@ -442,5 +449,21 @@ fn sync_live_world(
                 e.insert(art::Paused); // standing still: hold the first frame
             }
         }
+    }
+}
+
+/// `TOL_PAN_TEST=1`: scroll the camera far away and back (to check that tiles are reused, not baked again).
+fn pan_test(mut frames: Local<u32>, mut camera: Query<&mut Transform, With<Camera2d>>) {
+    if std::env::var_os("TOL_PAN_TEST").is_none() {
+        return;
+    }
+    *frames += 1;
+    let shift = match *frames {
+        240 => 1500.0,
+        480 => -1500.0,
+        _ => return,
+    };
+    if let Ok(mut t) = camera.single_mut() {
+        t.translation.x += shift;
     }
 }

@@ -61,6 +61,10 @@ fn control(
     mut state: ResMut<Motion>,
     mut camera: Query<(&mut Transform, &mut Projection), With<Camera2d>>,
 ) {
+    // Screenshot runs ignore input, so a stray mouse cannot move the view.
+    if std::env::var_os("TOL_SCREENSHOT").is_some() {
+        return;
+    }
     let (Ok((mut transform, mut projection)), Ok(window)) = (camera.single_mut(), window.single())
     else {
         return;

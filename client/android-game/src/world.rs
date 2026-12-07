@@ -1,5 +1,5 @@
-//! The visible world: tiles are streamed in around the camera and dropped when far away, so the player can
-//! pan across the whole map. Terrain comes from the deterministic generator (same on every client).
+//! The visible world: chunks of tiles are streamed in around the camera and dropped when far away, so the player
+//! can pan across the whole map. Terrain comes from the deterministic generator (same on every client).
 
 use std::collections::HashSet;
 
@@ -8,12 +8,13 @@ use tol_config::WorldConfig;
 use tol_core::{hex, worldgen};
 use tol_model::{AxialCoord, TerrainType};
 
-use crate::art::{self, HEX_SIZE, TileOf, TileSpec};
+use crate::{
+    art::{self, HEX_SIZE, TileOf, TileSpec},
+    bake::{self, Bake, PendingChunks},
+};
 
 /// Where to start when the mirror does not say where the player's settlement is (dev only).
 pub const DEFAULT_START: AxialCoord = AxialCoord::new(38, 176);
-/// New tiles started per frame (each is then baked a few per frame too).
-const SPAWN_PER_FRAME: usize = 40;
 /// Tiles are kept this many hexes beyond the visible edge so panning never shows holes.
 const MARGIN_HEXES: f32 = 2.0;
 
@@ -69,6 +70,8 @@ pub fn clear_props(
 pub struct WorldMap {
     pub config: WorldConfig,
     pub spawned: HashSet<(i32, i32)>,
+    /// The soft stand-in of each tile still baking.
+    pub clouds: std::collections::HashMap<(i32, i32), Vec<Entity>>,
 }
 
 impl WorldMap {
@@ -76,6 +79,7 @@ impl WorldMap {
         Self {
             config,
             spawned: HashSet::new(),
+            clouds: std::collections::HashMap::new(),
         }
     }
 
@@ -104,7 +108,7 @@ pub fn tile_pos(coord: impl Into<(i32, i32)>) -> Vec2 {
 }
 
 /// Everything needed to draw `coord`, or `None` outside the map.
-fn tile_spec(config: &WorldConfig, coord: AxialCoord) -> Option<TileSpec> {
+pub(crate) fn tile_spec(config: &WorldConfig, coord: AxialCoord) -> Option<TileSpec> {
     let generated = worldgen::generate_tile(config, coord)?;
     let neighbours = hex::neighbors(coord).map(|n| {
         let known = worldgen::generate_tile(config, n);
@@ -159,30 +163,40 @@ fn wanted_tiles(center: Vec2, half: Vec2) -> Vec<(i32, i32)> {
     out
 }
 
+/// The chunks that contain any of `tiles`.
+fn chunks_of(tiles: Vec<(i32, i32)>) -> HashSet<(i32, i32)> {
+    tiles
+        .into_iter()
+        .map(|(q, r)| bake::chunk_of(q, r))
+        .collect()
+}
+
 /// The camera tile, zoom and window size the streamer last finished for.
 type ViewKey = (i32, i32, u32, u32, u32);
 
 #[allow(clippy::too_many_arguments)]
-pub fn stream_tiles(
+pub fn stream_chunks(
     mut commands: Commands,
     camera: Query<(&Transform, &Projection), With<Camera2d>>,
     window: Query<&Window, With<PrimaryWindow>>,
-    art: Option<Res<art::Art>>,
+    bake: Res<Bake>,
     mut world: ResMut<WorldMap>,
     mut blockers: ResMut<Blockers>,
-    mut pending: ResMut<art::PendingTiles>,
+    mut pending: ResMut<PendingChunks>,
     tiles: Query<(Entity, &TileOf)>,
     mut settled: Local<Option<ViewKey>>,
 ) {
-    let (Ok((transform, Projection::Orthographic(ortho))), Ok(window), Some(_art)) =
-        (camera.single(), window.single(), art)
+    let (Ok((transform, Projection::Orthographic(ortho))), Ok(window)) =
+        (camera.single(), window.single())
     else {
         return;
     };
+    if !bake.ready() {
+        return; // the terrain textures are still loading
+    }
     let half = Vec2::new(window.width(), window.height()) * 0.5 * ortho.scale;
     let center = transform.translation.truncate();
-    // Nothing to do while the camera sits on the same tile at the same zoom and everything wanted exists:
-    // rebuilding the wanted set (hundreds of tiles, hash sets, a sort) every frame is wasted work on a phone.
+    // Nothing to do while the camera sits on the same tile at the same zoom and everything wanted exists.
     let centre_tile = hex::pixel_to_hex(center.x, center.y, HEX_SIZE);
     let key = (
         centre_tile.q,
@@ -195,43 +209,44 @@ pub fn stream_tiles(
         return;
     }
     *settled = None;
-    let wanted = wanted_tiles(center, half);
-    let wanted_set: HashSet<(i32, i32)> = wanted.iter().copied().collect();
+    let wanted = chunks_of(wanted_tiles(center, half));
 
     // Drop what is well outside the view (one extra ring of margin before dropping, so edges do not flicker).
-    let keep = wanted_tiles(center, half + Vec2::splat(2.0 * HEX_SIZE * 3.0_f32.sqrt()));
-    let keep_set: HashSet<(i32, i32)> = keep.into_iter().collect();
+    let keep = chunks_of(wanted_tiles(
+        center,
+        half + Vec2::splat(2.0 * HEX_SIZE * 3.0_f32.sqrt()),
+    ));
     let gone: HashSet<(i32, i32)> = world
         .spawned
         .iter()
-        .filter(|t| !keep_set.contains(*t))
+        .filter(|c| !keep.contains(*c))
         .copied()
         .collect();
     if !gone.is_empty() {
+        let gone_tiles = bake::tiles_of(&gone);
         for (entity, tile) in &tiles {
-            if gone.contains(&tile.0) {
-                commands.entity(entity).despawn();
+            if gone.contains(&bake::chunk_of(tile.0.0, tile.0.1)) {
+                commands.entity(entity).try_despawn();
             }
         }
-        world.spawned.retain(|t| !gone.contains(t));
-        pending.0.retain(|spec| !gone.contains(&(spec.q, spec.r)));
-        blockers.forget_tiles(&gone);
+        world.spawned.retain(|c| !gone.contains(c));
+        world.clouds.retain(|c, _| !gone.contains(c));
+        pending.0.retain(|c| !gone.contains(c));
+        blockers.forget_tiles(&gone_tiles);
     }
 
-    // Start the nearest missing tiles first.
+    // Start the nearest missing chunks first.
+    let centre_chunk = bake::chunk_of(centre_tile.q, centre_tile.r);
     let mut missing: Vec<(i32, i32)> = wanted
         .into_iter()
-        .filter(|t| wanted_set.contains(t) && !world.spawned.contains(t))
+        .filter(|c| !world.spawned.contains(c))
         .collect();
-    missing.sort_by_key(|(q, r)| hex::distance(centre_tile, AxialCoord::new(*q, *r)));
-    if missing.len() <= SPAWN_PER_FRAME {
-        *settled = Some(key);
-    }
-    for (q, r) in missing.into_iter().take(SPAWN_PER_FRAME) {
-        let coord = AxialCoord::new(q, r);
-        world.spawned.insert((q, r)); // also when outside the map, so it is not retried every frame
-        if let Some(spec) = tile_spec(&world.config, coord) {
-            pending.0.push(spec);
+    missing.sort_by_key(|c| (c.0 - centre_chunk.0).abs() + (c.1 - centre_chunk.1).abs());
+    *settled = Some(key);
+    for chunk in missing {
+        world.spawned.insert(chunk);
+        if bake::begin_chunk(&mut commands, &bake, &mut world, chunk) {
+            pending.0.push(chunk);
         }
     }
 }

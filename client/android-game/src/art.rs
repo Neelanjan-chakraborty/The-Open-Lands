@@ -18,16 +18,6 @@ use tol_model::TerrainType;
 pub const HEX_SIZE: f32 = 28.0;
 /// Sprite scales below were tuned at a hex radius of 18; scale them with the hex.
 const WORLD_SCALE: f32 = HEX_SIZE / 18.0;
-/// World units one terrain texture spans before it repeats.
-const TEXTURE_SPAN: f32 = HEX_SIZE * 4.0;
-/// Texels per world unit in the baked tile images (2 = sharp on a 2x-density phone screen).
-const TEXELS_PER_UNIT: f32 = 2.0;
-/// Time spent baking tiles per frame (at least one tile), so panning stays smooth while tiles stream in.
-const BAKE_BUDGET: std::time::Duration = std::time::Duration::from_millis(6);
-/// Distance stand-in for a candidate that cannot influence the blend.
-const FAR: f32 = 1.0e6;
-/// Beyond nearest + this (noise 2*0.32*HEX plus the softmax tail) a terrain's weight is under 1%.
-const CUTOFF: f32 = 0.64 * HEX_SIZE + 0.20 * HEX_SIZE * 4.7;
 const UNIT_SCALE: f32 = 0.12 * WORLD_SCALE;
 /// World units per metre of a building's footprint (a hex is about 3.2 m across at this scale, a house about 1.5 hexes).
 const BUILDING_UNITS_PER_METRE: f32 = 15.0;
@@ -138,8 +128,6 @@ pub struct Art {
     clips: HashMap<(String, &'static str, String), Clip>, // (unit, walk|attack, front|back)
     /// Soft round shadow (alpha falls off smoothly from the middle), stretched per object.
     shadow: Handle<Image>,
-    /// The same soft round shape in white, for the drifting cloud that clears as land is revealed.
-    cloud: Handle<Image>,
     buildings: HashMap<String, BuildingArt>,
     building_kinds: Vec<String>,
     building_states: Vec<String>,
@@ -152,7 +140,6 @@ impl Art {
     pub fn load(assets: &AssetServer, images: &mut Assets<Image>) -> Self {
         let mut art = Self {
             shadow: images.add(soft_shadow_image(0)),
-            cloud: images.add(soft_shadow_image(255)),
             ..Self::default()
         };
 
@@ -244,6 +231,13 @@ impl Art {
         art
     }
 
+    /// The terrain texture handles by name.
+    pub fn terrain_handles(&self) -> impl Iterator<Item = (&'static str, &Vec<Handle<Image>>)> {
+        self.terrain
+            .iter()
+            .map(|(name, (handles, _))| (*name, handles))
+    }
+
     pub fn sprite(&self, name: &str) -> Option<&AtlasSprite> {
         self.sprites.get(name)
     }
@@ -285,7 +279,7 @@ fn soft_shadow_image(rgb: u8) -> Image {
 }
 
 /// Texture name for a terrain (water terrains share one texture).
-fn texture_of(terrain: TerrainType) -> &'static str {
+pub(crate) fn texture_of(terrain: TerrainType) -> &'static str {
     match terrain {
         TerrainType::Plains => "grass",
         TerrainType::Forest => "forest",
@@ -412,10 +406,6 @@ pub struct TileSpec {
     pub neighbours: [((i32, i32), Vec2, TerrainType, bool); 6],
 }
 
-/// Tiles waiting for their terrain textures to finish loading, then baked into images.
-#[derive(Resource, Default)]
-pub struct PendingTiles(pub Vec<TileSpec>);
-
 /// Footprint (collision radius) of a building, a little inside its drawn footprint.
 pub fn building_radius(art: &Art, kind: i16) -> f32 {
     usize::try_from(kind)
@@ -435,7 +425,13 @@ const KEEP_OUT: f32 = 0.45 * HEX_SIZE;
 
 /// Place the props of a tile once its ground is there. A prop is skipped when its footprint would touch
 /// a building, a unit, the middle of the tile or another prop (collision zones).
-fn spawn_props(commands: &mut Commands, art: &Art, tile: &TileSpec, blockers: &mut Blockers) {
+pub(crate) fn spawn_props(
+    commands: &mut Commands,
+    art: &Art,
+    tile: &TileSpec,
+    blockers: &mut Blockers,
+    instant: bool,
+) {
     let at = (tile.q, tile.r);
     let (candidates, density) = props_of(tile.terrain);
     for p in visual::props_for_tile(tile.seed, tile.q, tile.r, candidates.len(), density, 3) {
@@ -459,9 +455,15 @@ fn spawn_props(commands: &mut Commands, art: &Art, tile: &TileSpec, blockers: &m
                 tile.r,
                 0xFADE + p.choice as u64,
             )) * 0.6;
-        commands
-            .entity(entity)
-            .insert((Prop { pos, radius }, TileOf(at), Fade::after(delay)));
+        commands.entity(entity).try_insert((
+            Prop { pos, radius },
+            TileOf(at),
+            if instant {
+                Fade::instant()
+            } else {
+                Fade::after(delay)
+            },
+        ));
     }
 }
 
@@ -471,26 +473,22 @@ pub struct Fade {
     age: f32,
 }
 
-const FADE_SECS: f32 = 1.1;
+pub(crate) const FADE_SECS: f32 = 1.1;
 
 impl Fade {
     pub fn after(delay: f32) -> Self {
         Self { age: -delay }
+    }
+
+    /// Already fully visible after the next update (used for things that were on the map before).
+    pub fn instant() -> Self {
+        Self { age: FADE_SECS }
     }
 }
 
 /// A shadow follows its owner's fade, scaled to its own strength.
 #[derive(Component)]
 pub struct ShadowStrength(f32);
-
-/// A drifting patch of mist over freshly revealed land; it thins out and floats away.
-#[derive(Component)]
-pub struct Cloud {
-    age: f32,
-    size: f32,
-}
-
-const CLOUD_SECS: f32 = 2.6;
 
 type FadeRoot = (
     Entity,
@@ -524,99 +522,12 @@ pub fn fade_in(
             }
         }
         if t >= 1.0 {
-            commands.entity(entity).remove::<Fade>();
-        }
-    }
-}
-
-pub fn drift_clouds(
-    time: Res<Time>,
-    mut commands: Commands,
-    mut clouds: Query<(Entity, &mut Cloud, &mut Sprite, &mut Transform)>,
-) {
-    let dt = time.delta_secs();
-    for (entity, mut cloud, mut sprite, mut transform) in &mut clouds {
-        cloud.age += dt;
-        let t = (cloud.age / CLOUD_SECS).clamp(0.0, 1.0);
-        let k = t * t * (3.0 - 2.0 * t);
-        sprite.color = sprite.color.with_alpha(0.92 * (1.0 - k));
-        sprite.custom_size = Some(Vec2::splat(cloud.size * (1.0 + 0.45 * k)));
-        transform.translation.x += 9.0 * dt;
-        transform.translation.y += 4.0 * dt;
-        if t >= 1.0 {
-            commands.entity(entity).despawn();
+            commands.entity(entity).try_remove::<Fade>();
         }
     }
 }
 
 /// A decoded terrain texture (RGBA8).
-struct Tex {
-    w: usize,
-    h: usize,
-    rgba: Vec<u8>,
-}
-
-impl Tex {
-    fn from_image(image: &Image) -> Option<Self> {
-        let size = image.texture_descriptor.size;
-        let data = image.data.as_ref()?;
-        (data.len() == (size.width * size.height * 4) as usize).then(|| Self {
-            w: size.width as usize,
-            h: size.height as usize,
-            rgba: data.clone(),
-        })
-    }
-
-    /// Bilinear sample with wrap-around; `u`, `v` in texture widths.
-    fn sample(&self, u: f32, v: f32) -> [f32; 3] {
-        let x = u.rem_euclid(1.0) * self.w as f32 - 0.5;
-        let y = v.rem_euclid(1.0) * self.h as f32 - 0.5;
-        let (x0, y0) = (x.floor(), y.floor());
-        let (fx, fy) = (x - x0, y - y0);
-        let at = |ix: f32, iy: f32| {
-            let px = (ix as i64).rem_euclid(self.w as i64) as usize;
-            let py = (iy as i64).rem_euclid(self.h as i64) as usize;
-            let i = (py * self.w + px) * 4;
-            [
-                self.rgba[i] as f32,
-                self.rgba[i + 1] as f32,
-                self.rgba[i + 2] as f32,
-            ]
-        };
-        let (a, b, c, d) = (
-            at(x0, y0),
-            at(x0 + 1.0, y0),
-            at(x0, y0 + 1.0),
-            at(x0 + 1.0, y0 + 1.0),
-        );
-        let mut out = [0.0; 3];
-        for k in 0..3 {
-            let top = a[k] * (1.0 - fx) + b[k] * fx;
-            let bottom = c[k] * (1.0 - fx) + d[k] * fx;
-            out[k] = top * (1.0 - fy) + bottom * fy;
-        }
-        out
-    }
-}
-
-/// One terrain's colour at a world point. Sampled in WORLD space, so the same terrain is seamless across
-/// tile borders, and two variants are mixed by slow noise so it does not visibly repeat.
-fn terrain_colour(variants: &[Tex], seed: i64, wx: f32, wy: f32) -> [f32; 3] {
-    let (u, v) = (wx / TEXTURE_SPAN, wy / TEXTURE_SPAN);
-    let first = variants[0].sample(u, v);
-    if variants.len() < 2 {
-        return first;
-    }
-    let second = variants[1].sample(u + 0.37, v + 0.21);
-    let t = 0.5
-        + 0.5 * visual::value_noise(seed ^ 0x7A11, wx / (3.0 * HEX_SIZE), wy / (3.0 * HEX_SIZE));
-    [
-        first[0] * (1.0 - t) + second[0] * t,
-        first[1] * (1.0 - t) + second[1] * t,
-        first[2] * (1.0 - t) + second[2] * t,
-    ]
-}
-
 fn edge_family(terrain: TerrainType) -> Option<&'static str> {
     match terrain {
         TerrainType::Plains
@@ -632,12 +543,13 @@ fn edge_family(terrain: TerrainType) -> Option<&'static str> {
 
 /// The visible slab side of a land tile: wherever a lower edge (one facing the viewer) borders water or
 /// empty space, a strip of the material is skewed along that edge and dropped downward.
-fn spawn_slab_edges(
+pub(crate) fn spawn_slab_edges(
     commands: &mut Commands,
     art: &Art,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<ColorMaterial>,
     tile: &TileSpec,
+    instant: bool,
 ) {
     let Some(list) = edge_family(tile.terrain).and_then(|f| art.edges.get(f)) else {
         return;
@@ -684,145 +596,12 @@ fn spawn_slab_edges(
             })),
             Transform::from_xyz(tile.centre.x, tile.centre.y, 0.5),
             TileOf((tile.q, tile.r)),
-            Fade::after(0.25),
-        ));
-    }
-}
-
-/// Bake every pending tile into its own image once all terrain textures are loaded. Each pixel mixes the
-/// tile's own terrain with its neighbours' by a noise-perturbed softmax of distance to the tile centres, so
-/// borders fade organically; the same noise is used by both tiles of a border, so there is no seam.
-pub fn bake_tiles(
-    mut commands: Commands,
-    art: Res<Art>,
-    mut pending: ResMut<PendingTiles>,
-    mut images: ResMut<Assets<Image>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<ColorMaterial>>,
-    mut blockers: ResMut<Blockers>,
-) {
-    if pending.0.is_empty() {
-        return;
-    }
-    let mut textures: HashMap<&'static str, Vec<Tex>> = HashMap::new();
-    for (name, (handles, _)) in &art.terrain {
-        let decoded: Option<Vec<Tex>> = handles
-            .iter()
-            .map(|h| images.get(h).and_then(Tex::from_image))
-            .collect();
-        match decoded {
-            Some(list) if !list.is_empty() => {
-                textures.insert(*name, list);
-            }
-            _ => return, // not loaded yet: try again next frame
-        }
-    }
-
-    let root3 = 3.0_f32.sqrt();
-    let radius = HEX_SIZE + 1.5; // overscan: neighbours overlap by a hair, colours match, so no gaps
-    let (width, height) = (
-        ((root3 * radius + 2.0) * TEXELS_PER_UNIT).ceil() as usize,
-        ((2.0 * radius + 2.0) * TEXELS_PER_UNIT).ceil() as usize,
-    );
-    // A few tiles per frame, so streaming never stalls the game.
-    let started = std::time::Instant::now();
-    let mut take = 0;
-    while !pending.0.is_empty() && (take == 0 || started.elapsed() < BAKE_BUDGET) {
-        take += 1;
-        let tile = pending.0.remove(0);
-        let mut candidates: Vec<((i32, i32), Vec2, &'static str)> =
-            vec![((tile.q, tile.r), tile.centre, texture_of(tile.terrain))];
-        candidates.extend(
-            tile.neighbours
-                .iter()
-                .map(|(rq, centre, terrain, _)| (*rq, *centre, texture_of(*terrain))),
-        );
-        let mut data = vec![0u8; width * height * 4];
-        for j in 0..height {
-            for i in 0..width {
-                let lx =
-                    (i as f32 + 0.5) / TEXELS_PER_UNIT - width as f32 / (2.0 * TEXELS_PER_UNIT);
-                let ly =
-                    height as f32 / (2.0 * TEXELS_PER_UNIT) - (j as f32 + 0.5) / TEXELS_PER_UNIT;
-                let (ax, ay) = (lx.abs(), ly.abs());
-                // Outside the hex stays transparent but keeps the real colour, so GPU filtering across the
-                // alpha edge fades the colour instead of darkening it (that showed as thin seams).
-                let inside = ax <= radius * root3 / 2.0 && ay + ax / root3 <= radius;
-                let (wx, wy) = (tile.centre.x + lx, tile.centre.y + ly);
-                // Candidates clearly farther than the nearest centre get no weight, so skip their noise.
-                let mut distances = [FAR; 7];
-                let mut raw = [0.0_f32; 7];
-                for (k, (_, centre, _)) in candidates.iter().enumerate() {
-                    raw[k] = (wx - centre.x).hypot(wy - centre.y);
-                }
-                let nearest = raw.iter().copied().fold(f32::MAX, f32::min);
-                for (k, ((cq, cr), _, _)) in candidates.iter().enumerate() {
-                    if raw[k] > nearest + CUTOFF {
-                        continue;
-                    }
-                    let wobble = visual::value_noise(
-                        tile.seed ^ visual::tile_hash(tile.seed, *cq, *cr, 0xB1E4) as i64,
-                        wx / (1.3 * HEX_SIZE),
-                        wy / (1.3 * HEX_SIZE),
-                    );
-                    distances[k] = raw[k] + wobble * 0.32 * HEX_SIZE;
-                }
-                let weights = visual::blend_weights(distances, 0.20 * HEX_SIZE);
-                let mut colour = [0.0_f32; 3];
-                let mut used = 0.0;
-                for (k, w) in weights.iter().enumerate() {
-                    if *w < 0.01 {
-                        continue;
-                    }
-                    let c = terrain_colour(&textures[candidates[k].2], tile.seed, wx, wy);
-                    for ch in 0..3 {
-                        colour[ch] += c[ch] * w;
-                    }
-                    used += w;
-                }
-                let o = (j * width + i) * 4;
-                for ch in 0..3 {
-                    data[o + ch] = (colour[ch] / used).round().clamp(0.0, 255.0) as u8;
-                }
-                data[o + 3] = if inside { 255 } else { 0 };
-            }
-        }
-        let image = Image::new(
-            Extent3d {
-                width: width as u32,
-                height: height as u32,
-                depth_or_array_layers: 1,
+            if instant {
+                Fade::instant()
+            } else {
+                Fade::after(0.25)
             },
-            TextureDimension::D2,
-            data,
-            TextureFormat::Rgba8UnormSrgb,
-            RenderAssetUsages::RENDER_WORLD,
-        );
-        let mut sprite = Sprite::from_image(images.add(image));
-        sprite.custom_size = Some(Vec2::new(width as f32, height as f32) / TEXELS_PER_UNIT);
-        sprite.color = sprite.color.with_alpha(0.0);
-        commands.spawn((
-            sprite,
-            Transform::from_xyz(tile.centre.x, tile.centre.y, 0.0),
-            TileOf((tile.q, tile.r)),
-            Fade::after(0.25),
         ));
-        // Mist lying over the new land; it drifts off while the land fades in beneath it.
-        let mut mist = Sprite::from_image(art.cloud.clone());
-        let size = HEX_SIZE * 3.6;
-        mist.custom_size = Some(Vec2::splat(size));
-        mist.color = Color::srgba(0.86, 0.90, 0.95, 0.92);
-        commands.spawn((
-            mist,
-            Cloud { age: 0.0, size },
-            Transform::from_xyz(tile.centre.x, tile.centre.y, 60.0),
-            TileOf((tile.q, tile.r)),
-        ));
-        spawn_props(&mut commands, &art, &tile, &mut blockers);
-        spawn_slab_edges(&mut commands, &art, &mut meshes, &mut materials, &tile);
-    }
-    if std::env::var_os("TOL_PROFILE").is_some() {
-        eprintln!("bake {take} tiles: {:?}", started.elapsed());
     }
 }
 

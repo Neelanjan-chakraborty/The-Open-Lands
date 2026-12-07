@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The window shows this mist colour from the first instant (before the game draws), the same haze the
+         in-game clouds drift over, so launching never flashes black. -->
+    <style name="Theme.OpenLands" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">@color/mist</item>
+        <item name="android:colorBackground">@color/mist</item>
+    </style>
+</resources>
