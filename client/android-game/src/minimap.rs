@@ -15,7 +15,7 @@ use crate::{
     api::Session,
     art::{GROUND_Y, HEX_SIZE},
     hud::{HudRect, Icons},
-    ui::{Action, DIM, PANEL_BG, Tappable, button_colour},
+    ui::{Action, DIM, Tappable},
     world::WorldMap,
 };
 
@@ -151,7 +151,7 @@ fn setup(
                     row_gap: Val::Px(2.0),
                     ..default()
                 },
-                BackgroundColor(PANEL_BG),
+                BackgroundColor(crate::ui::PANEL_BG),
             ))
             .with_children(|frame| {
                 frame
@@ -223,7 +223,7 @@ fn setup(
                     align_items: AlignItems::Center,
                     ..default()
                 },
-                BackgroundColor(button_colour(true)),
+                crate::theme::button(true),
             ))
             .with_child(icons.node("ui", "map"));
         });

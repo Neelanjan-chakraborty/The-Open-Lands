@@ -488,6 +488,15 @@ fn refresh(http: &Http, shared: &Arc<Mutex<ApiState>>, full: bool) -> Result<(),
             Err(f) => return Err(f),
         };
         let territory: TerritoryResponse = http.call("GET", "/territory", None)?;
+        // A settled player always owns land. None means this saved guest belongs to another (older) world:
+        // forget it, so the next sign-in makes a fresh guest that settles on a starter camp here.
+        if territory.tiles.is_empty() {
+            let _ = std::fs::remove_file(guest_path());
+            return Err(Failure {
+                status: 401,
+                message: "that saved account belongs to another world; starting a new one".into(),
+            });
+        }
         set(shared, |s| {
             s.home = Some((home.q, home.r));
             s.player_id = Some(home.player_id.as_uuid());

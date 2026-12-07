@@ -9,7 +9,7 @@ use crate::{
     api::ApiState,
     art::Art,
     hud::{HudRect, Icons},
-    ui::{Action, DIM, INK, PANEL_BG, Tappable, button_colour, kind_name, text_line},
+    ui::{Action, DIM, INK, Tappable, kind_name, text_line},
 };
 
 const GOLD: Color = Color::srgb(0.93, 0.74, 0.30);
@@ -88,13 +88,13 @@ pub fn spawn_shop(
                     Node {
                         max_width: Val::Percent(94.0),
                         max_height: Val::Percent(92.0),
-                        padding: UiRect::all(Val::Px(10.0)),
+                        padding: UiRect::all(Val::Px(18.0)),
                         flex_direction: FlexDirection::Column,
                         row_gap: Val::Px(8.0),
                         overflow: Overflow::scroll_y(),
                         ..default()
                     },
-                    BackgroundColor(PANEL_BG),
+                    crate::theme::panel(),
                 ))
                 .with_children(|sheet| {
                     sheet
@@ -126,7 +126,7 @@ pub fn spawn_shop(
                                     padding: UiRect::axes(Val::Px(14.0), Val::Px(5.0)),
                                     ..default()
                                 },
-                                BackgroundColor(button_colour(true)),
+                                crate::theme::button(true),
                             ))
                             .with_child((
                                 Text::new("Close"),
@@ -164,7 +164,7 @@ pub fn spawn_shop(
                                         row_gap: Val::Px(3.0),
                                         ..default()
                                     },
-                                    BackgroundColor(button_colour(affordable)),
+                                    crate::theme::button(affordable),
                                 ))
                                 .with_children(|card| {
                                     let portrait = art.and_then(|a| a.building_portrait(kind));

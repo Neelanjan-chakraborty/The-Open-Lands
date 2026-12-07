@@ -181,3 +181,15 @@ every action by one factor (from the idle figure) so the worker keeps its size. 
 (new costume, walking towards or away from the viewer, mirrored for the left) and then use the building clip at the
 site; harvesting a tree, bush or rock shows a worker doing woodcutting, food or mining beside it for a few seconds.
 Idle, fighting and hunting are made but nothing plays them yet.
+
+## HUD art, home screen and loading page
+
+Five Magnific images (nano-banana, painted fantasy style, 250 credits in all; sources in `art-src/ui`, which is
+git-ignored): the home key art (golden-hour valley with the town hall), the loading art (misty dusk lake), the title
+banner "THE OPEN LANDS" (carved brass on walnut), an empty wooden button plate and an empty leather-and-brass panel.
+`tools/art/build_ui.py` keys the magenta out, trims, resizes and writes `client/android-game/assets/ui/*.webp`.
+`theme.rs` cuts the button and panel into nine slices (`TextureSlicer`) so one picture fits any size: cards, drawers
+and the Build shop use the panel, every button uses the plate (greyed when it cannot be used). `screens.rs` shows the
+loading page (progress bar, rotating tips) until the account, economy and terrain art are ready, then the home screen
+with Play. `TOL_SCREEN=home|loading` holds a screen for checking; screenshot runs and `TOL_SKIP_HOME=1` skip them.
+Text and numbers use the default UI font, not generated text.

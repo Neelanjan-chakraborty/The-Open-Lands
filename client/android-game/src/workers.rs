@@ -629,7 +629,8 @@ impl Ground<'_> {
 
     /// Where to stand to work on a prop: on the side the builder comes from, clear of everything.
     fn stand_for(&self, prop: PropRef, from: Vec2) -> Vec2 {
-        let ring = prop.radius + 9.0;
+        // close enough to reach it
+        let ring = prop.radius * 0.7 + 5.0;
         (0..12)
             .map(|k| {
                 let a = k as f32 / 12.0 * std::f32::consts::TAU;
@@ -699,6 +700,7 @@ fn next_prop(
 
 /// The clip for what a builder is doing: (action, facing, mirrored).
 fn look_of(m: &Member) -> (&'static str, &'static str, bool) {
+    let toward = |p: Vec2| p.x < m.pos.x;
     let walk = || {
         (
             "walk",
@@ -716,7 +718,8 @@ fn look_of(m: &Member) -> (&'static str, &'static str, bool) {
                 _ => "food",
             },
             "front",
-            false,
+            // the swing is to the right: turn it towards the prop
+            toward(prop.pos),
         ),
         Task::Build { .. } => ("building", "front", false),
     }
@@ -944,10 +947,11 @@ fn draw_selection(mut gizmos: Gizmos, time: Res<Time>, crew: Res<Crew>) {
     let pulse = 1.0 + 0.12 * (t * 5.0).sin();
     let colour = Color::srgba(1.0, 0.9, 0.35, 0.95);
     let (rx, ry) = (15.0 * pulse, 15.0 * pulse * GROUND_Y);
+    let feet = m.pos + Vec2::new(0.0, 6.0);
     let points: Vec<Vec2> = (0..=20)
         .map(|k| {
             let a = k as f32 / 20.0 * std::f32::consts::TAU;
-            m.pos + Vec2::new(a.cos() * rx, a.sin() * ry)
+            feet + Vec2::new(a.cos() * rx, a.sin() * ry)
         })
         .collect();
     for pair in points.windows(2) {

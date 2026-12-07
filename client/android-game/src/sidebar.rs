@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::{
     api::Session,
     hud::{HudRect, Icons},
-    ui::{Action, BAR_H, DIM, INK, PANEL_BG, Tappable, button_colour, kind_name, text_line},
+    ui::{Action, BAR_H, DIM, INK, Tappable, kind_name, text_line},
 };
 
 const RAIL_W: f32 = 56.0;
@@ -150,7 +150,7 @@ fn spawn_rail(mut commands: Commands, icons: Res<Icons>) {
                 padding: UiRect::all(Val::Px(4.0)),
                 ..default()
             },
-            BackgroundColor(PANEL_BG),
+            crate::theme::panel(),
         ))
         .with_children(|rail| {
             for (tab, sheet, icon) in [
@@ -170,7 +170,7 @@ fn spawn_rail(mut commands: Commands, icons: Res<Icons>) {
                         align_items: AlignItems::Center,
                         ..default()
                     },
-                    BackgroundColor(button_colour(true)),
+                    crate::theme::button(true),
                 ))
                 .with_children(|b| {
                     b.spawn(icons.node(sheet, icon));
@@ -356,11 +356,11 @@ fn pill(p: &mut ChildSpawnerCommands, action: Action, label: &str, active: bool)
             padding: UiRect::axes(Val::Px(14.0), Val::Px(6.0)),
             ..default()
         },
-        BackgroundColor(if active {
-            Color::srgb(0.55, 0.38, 0.14)
+        if active {
+            crate::theme::button_tinted(Color::srgb(1.0, 0.82, 0.45))
         } else {
-            button_colour(true)
-        }),
+            crate::theme::button(true)
+        },
     ))
     .with_child((
         Text::new(label),
@@ -505,7 +505,7 @@ fn chat_view(
                     padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
                     ..default()
                 },
-                BackgroundColor(button_colour(true)),
+                crate::theme::button(true),
             ))
             .with_child((
                 Text::new(line),
@@ -842,13 +842,13 @@ fn rebuild_drawer(
                 left: Val::Px(RAIL_W + 16.0),
                 width: Val::Px(DRAWER_W),
                 max_height: Val::Percent(78.0),
-                padding: UiRect::all(Val::Px(12.0)),
+                padding: UiRect::all(Val::Px(20.0)),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(8.0),
                 overflow: Overflow::scroll_y(),
                 ..default()
             },
-            BackgroundColor(PANEL_BG),
+            crate::theme::panel(),
         ))
         .with_children(|p| match tab {
             Tab::Chat => chat_view(p, &side, &session, &icons, now),

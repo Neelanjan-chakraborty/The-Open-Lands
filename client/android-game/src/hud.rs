@@ -11,10 +11,7 @@ use tol_model::{QueueKind, ResourceKind};
 
 use crate::{
     api::Session,
-    ui::{
-        Action, BAR_H, DIM, INK, PANEL_BG, Tappable, button_colour, kind_name, resource_name,
-        spawn_progress,
-    },
+    ui::{Action, BAR_H, DIM, INK, PANEL_BG, Tappable, kind_name, resource_name, spawn_progress},
 };
 
 /// Height of one queue card row under the top bar.
@@ -263,7 +260,7 @@ fn spawn_hud(mut commands: Commands, icons: Res<Icons>) {
                             row_gap: Val::Px(1.0),
                             ..default()
                         },
-                        BackgroundColor(button_colour(true)),
+                        crate::theme::button(true),
                     ))
                     .with_children(|b| {
                         b.spawn(icons.node(sheet, icon));

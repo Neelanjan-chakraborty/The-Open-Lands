@@ -9,8 +9,10 @@ mod hud;
 mod live;
 mod minimap;
 mod roads;
+mod screens;
 mod shop;
 mod sidebar;
+mod theme;
 mod ui;
 mod workers;
 mod world;
@@ -58,10 +60,12 @@ pub fn main() {
             hud::HudPlugin,
             sidebar::SidebarPlugin,
             minimap::MiniMapPlugin,
+            screens::ScreensPlugin,
             workers::WorkersPlugin,
             armies::ArmiesPlugin,
             roads::RoadsPlugin,
         ))
+        .add_systems(PreStartup, theme::load)
         .add_systems(Startup, setup)
         .add_systems(
             Update,

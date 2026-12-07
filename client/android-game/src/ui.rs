@@ -39,13 +39,6 @@ const RECRUIT_SQUAD: i32 = 5;
 pub(crate) const INK: Color = Color::srgb(0.96, 0.92, 0.80);
 pub(crate) const DIM: Color = Color::srgb(0.70, 0.66, 0.55);
 pub(crate) const PANEL_BG: Color = Color::srgba(0.09, 0.075, 0.05, 0.88);
-const BUTTON: Color = Color::srgb(0.30, 0.21, 0.12);
-const BUTTON_OFF: Color = Color::srgb(0.17, 0.13, 0.09);
-
-pub(crate) fn button_colour(enabled: bool) -> Color {
-    if enabled { BUTTON } else { BUTTON_OFF }
-}
-
 #[derive(Resource, Default)]
 pub struct Selected(pub Option<(i32, i32)>);
 
@@ -119,6 +112,8 @@ pub(crate) enum Action {
     CrewHome(u32),
     /// Put the builder card away.
     CrewDone,
+    /// Leave the home screen and start playing.
+    Play,
     /// Does nothing (a card that must swallow taps so they do not reach what is behind it).
     Noop,
     /// Fold the minimap in or out.
@@ -219,6 +214,7 @@ struct Modes<'w> {
     sidebar: ResMut<'w, crate::sidebar::Sidebar>,
     map: ResMut<'w, crate::minimap::MapOpen>,
     moving: ResMut<'w, Moving>,
+    screen: ResMut<'w, crate::screens::Screen>,
     session: Res<'w, Session>,
     crew: ResMut<'w, crate::workers::Crew>,
     pan: ResMut<'w, crate::workers::PanTo>,
@@ -344,6 +340,7 @@ fn pointer(
                     match (button.action, selected.0) {
                         (Action::Collect, _) => api.send(Command::Collect),
                         (Action::Noop, _) => {}
+                        (Action::Play, _) => *modes.screen = crate::screens::Screen::Playing,
                         (Action::ToggleMap, _) => {
                             modes.map.0 = !modes.map.0;
                             if modes.map.0 {
@@ -777,7 +774,7 @@ pub(crate) fn button(
             padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
             ..default()
         },
-        BackgroundColor(if enabled { BUTTON } else { BUTTON_OFF }),
+        crate::theme::button(enabled),
     ))
     .with_children(|b| {
         text_line(b, title, 16.0, INK);
@@ -801,13 +798,13 @@ fn spawn_panel_root(commands: &mut Commands) -> Entity {
                 bottom: Val::Px(84.0),
                 max_height: Val::Percent(68.0),
                 width: Val::Px(PANEL_W),
-                padding: UiRect::all(Val::Px(10.0)),
+                padding: UiRect::all(Val::Px(18.0)),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(6.0),
                 overflow: Overflow::scroll_y(),
                 ..default()
             },
-            BackgroundColor(PANEL_BG),
+            crate::theme::panel(),
         ))
         .id()
 }
