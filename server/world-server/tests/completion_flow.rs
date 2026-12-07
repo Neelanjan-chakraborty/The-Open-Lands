@@ -351,7 +351,9 @@ async fn resource_tile_away(
     for tile in &player.granted {
         for next in hex::neighbors(*tile) {
             let generated = worldgen::generate_tile(&tol_config::WorldConfig::default(), next);
-            let good = generated.is_some_and(|g| g.terrain.is_claimable() && g.resource.is_some());
+            let good = generated.is_some_and(|g| {
+                g.terrain.is_claimable() && g.resource.is_some_and(|r| r != ResourceKind::Gold)
+            });
             if good
                 && hex::distance(next, player.center) >= 2
                 && away.is_none_or(|a| hex::distance(next, a) >= 3)

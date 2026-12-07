@@ -53,6 +53,10 @@ struct WorldPanel(bool);
 #[derive(Component)]
 struct WorldRoot;
 
+/// A tree, rock, bush or ore the player tapped: (tile, index in the tile, what it is).
+#[derive(Resource, Default)]
+struct SelectedProp(Option<(i32, i32, u8, &'static tol_core::props::PropDef)>);
+
 /// Whether the build menu (the list of buildings to place) is open in the side panel.
 #[derive(Resource, Default)]
 struct BuildMenu(bool);
@@ -101,6 +105,8 @@ enum Action {
     ToggleWorld,
     /// Open the build menu.
     OpenBuild,
+    /// Harvest the selected prop.
+    Harvest,
     /// Say a canned line in the world chat.
     Say(&'static str),
     /// Accept an alliance offer.
@@ -134,6 +140,7 @@ impl Plugin for UiPlugin {
             .init_resource::<Placing>()
             .init_resource::<Marching>()
             .init_resource::<BuildMenu>()
+            .init_resource::<SelectedProp>()
             .insert_resource(WorldPanel(std::env::var_os("TOL_WORLD").is_some()))
             .init_resource::<UiBlock>()
             .add_systems(Startup, setup)
@@ -145,6 +152,8 @@ impl Plugin for UiPlugin {
                     update_progress,
                     outline_selected,
                     placement_ghost,
+                    hide_depleted,
+                    dev_prop_hook,
                     rebuild_panel,
                     rebuild_world_panel,
                     draw_overlays,
@@ -236,6 +245,16 @@ fn over_ui(pos: Vec2, window_width: f32, panel_open: bool, world_open: bool) -> 
         || (world_open && pos.x < PANEL_W)
 }
 
+/// The interface modes a tap can change, bundled to keep `pointer` within Bevy's parameter limit.
+#[derive(bevy::ecs::system::SystemParam)]
+struct Modes<'w> {
+    placing: ResMut<'w, Placing>,
+    marching: ResMut<'w, Marching>,
+    world_panel: ResMut<'w, WorldPanel>,
+    menu: ResMut<'w, BuildMenu>,
+    sel_prop: ResMut<'w, SelectedProp>,
+}
+
 /// Taps select tiles; presses that begin on the interface block the camera.
 #[allow(clippy::too_many_arguments)]
 fn pointer(
@@ -248,10 +267,8 @@ fn pointer(
     api: Res<Api>,
     buttons: Query<(&Tappable, &ComputedNode, &UiGlobalTransform)>,
     mut selected: ResMut<Selected>,
-    mut placing: ResMut<Placing>,
-    mut marching: ResMut<Marching>,
-    mut world_panel: ResMut<WorldPanel>,
-    mut menu: ResMut<BuildMenu>,
+    mut modes: Modes,
+    props: Query<(&crate::art::Prop, &Visibility)>,
     mut block: ResMut<UiBlock>,
     mut press: Local<Option<(Vec2, f32, bool)>>,
 ) {
@@ -262,7 +279,7 @@ fn pointer(
     if std::env::var_os("TOL_SCREENSHOT").is_some() {
         return;
     }
-    let panel_open = selected.0.is_some() || menu.0 || placing.0.is_some();
+    let panel_open = selected.0.is_some() || modes.menu.0 || modes.placing.0.is_some();
     let now = time.elapsed_secs();
     // The pointer of this frame: a touch if there is one, else the mouse.
     let touch = touches.iter().next();
@@ -279,7 +296,7 @@ fn pointer(
         *press = Some((
             p,
             now,
-            over_ui(p, window.width(), panel_open, world_panel.0),
+            over_ui(p, window.width(), panel_open, modes.world_panel.0),
         ));
     }
     block.0 = held && press.is_some_and(|(_, _, on_ui)| on_ui);
@@ -298,32 +315,37 @@ fn pointer(
                 if button.enabled && node.contains_point(*transform, physical) {
                     match (button.action, selected.0) {
                         (Action::Collect, _) => api.send(Command::Collect),
-                        (Action::ToggleWorld, _) => world_panel.0 = !world_panel.0,
+                        (Action::ToggleWorld, _) => modes.world_panel.0 = !modes.world_panel.0,
                         (Action::Say(line), _) => api.send(Command::Say {
                             body: line.to_string(),
                         }),
                         (Action::AcceptOffer(id), _) => api.send(Command::AcceptOffer { id }),
                         (Action::Pick(kind), _) => {
-                            marching.0 = None;
-                            menu.0 = false;
-                            placing.0 = Some(kind);
+                            modes.marching.0 = None;
+                            modes.menu.0 = false;
+                            modes.placing.0 = Some(kind);
+                        }
+                        (Action::Harvest, _) => {
+                            if let Some((q, r, prop, _)) = modes.sel_prop.0.take() {
+                                api.send(Command::Harvest { q, r, prop });
+                            }
                         }
                         (Action::OpenBuild, _) => {
-                            marching.0 = None;
-                            placing.0 = None;
-                            menu.0 = true;
+                            modes.marching.0 = None;
+                            modes.placing.0 = None;
+                            modes.menu.0 = true;
                         }
                         (Action::Cancel, _) => {
-                            placing.0 = None;
-                            marching.0 = None;
-                            menu.0 = false;
+                            modes.placing.0 = None;
+                            modes.marching.0 = None;
+                            modes.menu.0 = false;
                         }
                         (Action::PickArmy(id), _) => {
-                            placing.0 = None;
-                            marching.0 = Some(id);
+                            modes.placing.0 = None;
+                            modes.marching.0 = Some(id);
                         }
                         (Action::March, Some((q, r))) => {
-                            if let Some(id) = marching.0.take() {
+                            if let Some(id) = modes.marching.0.take() {
                                 api.send(Command::March { id, q, r });
                             }
                         }
@@ -338,7 +360,7 @@ fn pointer(
                         }
                         (Action::Claim, Some((q, r))) => api.send(Command::Claim { q, r }),
                         (Action::Place, Some((q, r))) => {
-                            if let Some(kind) = placing.0.take() {
+                            if let Some(kind) = modes.placing.0.take() {
                                 api.send(Command::Build { kind, q, r });
                             }
                         }
@@ -350,13 +372,45 @@ fn pointer(
             let Ok(point) = cam.viewport_to_world_2d(cam_t, end) else {
                 return;
             };
+            // A tap on a harvestable tree, rock or ore picks that prop (placing or marching takes taps first).
+            modes.sel_prop.0 = None;
+            if modes.placing.0.is_none() && modes.marching.0.is_none() {
+                let hit = props
+                    .iter()
+                    .filter(|(_, v)| **v != Visibility::Hidden)
+                    .filter(|(p, _)| tol_core::props::yield_of(p.def.class).is_some())
+                    .filter(|(p, _)| {
+                        let centre = p.pos + Vec2::new(0.0, p.height * 0.45);
+                        let half = Vec2::new(p.radius * 1.4 + 5.0, p.height * 0.5 + 3.0);
+                        let d = (point - centre).abs() / half;
+                        d.length_squared() <= 1.0
+                    })
+                    .min_by(|(a, _), (b, _)| {
+                        a.pos.distance(point).total_cmp(&b.pos.distance(point))
+                    })
+                    .map(|(p, _)| (p.tile.0, p.tile.1, p.index, p.def));
+                if let Some(found) = hit {
+                    modes.sel_prop.0 = Some(found);
+                    selected.0 = Some((found.0, found.1));
+                    return;
+                }
+            }
             let tile = hex::pixel_to_hex(point.x, point.y / GROUND_Y, HEX_SIZE);
             selected.0 = worldgen::generate_tile(&world.config, tile).map(|_| (tile.q, tile.r));
             if selected.0.is_none() {
-                placing.0 = None;
+                modes.placing.0 = None;
             }
         }
     }
+}
+
+/// "trees/maple_autumn" -> "Maple autumn".
+fn prop_name(key: &str) -> String {
+    let name = key.rsplit('/').next().unwrap_or(key).replace('_', " ");
+    let mut chars = name.chars();
+    chars.next().map_or_else(String::new, |c| {
+        c.to_uppercase().collect::<String>() + chars.as_str()
+    })
 }
 
 fn resource_name(kind: ResourceKind) -> &'static str {
@@ -425,6 +479,14 @@ fn terrain_name(terrain: TerrainType) -> &'static str {
     }
 }
 
+fn unit_name(kind: UnitKind) -> &'static str {
+    match kind {
+        UnitKind::Spearman => "spearmen",
+        UnitKind::Archer => "archers",
+        UnitKind::Cavalry => "cavalry",
+    }
+}
+
 fn kind_name(kind: BuildingKind) -> &'static str {
     match kind {
         BuildingKind::Farm => "Farm",
@@ -434,6 +496,9 @@ fn kind_name(kind: BuildingKind) -> &'static str {
         BuildingKind::House => "House",
         BuildingKind::Storehouse => "Storehouse",
         BuildingKind::Outpost => "Outpost",
+        BuildingKind::Barracks => "Barracks",
+        BuildingKind::ArcheryRange => "Archery Range",
+        BuildingKind::Stable => "Stable",
     }
 }
 
@@ -675,6 +740,7 @@ type PanelKey = (
     Option<ArmyId>,
     u64,
     bool,
+    Option<(i32, i32, u8)>,
 );
 
 /// The side panel: inspect a building (construction progress, or health once built), or place a new one.
@@ -685,6 +751,7 @@ fn rebuild_panel(
     placing: Res<Placing>,
     marching: Res<Marching>,
     menu: Res<BuildMenu>,
+    sel_prop: Res<SelectedProp>,
     session: Res<Session>,
     world: Res<WorldMap>,
     panel: Query<Entity, With<PanelRoot>>,
@@ -696,6 +763,7 @@ fn rebuild_panel(
         marching.0,
         session.state.revision,
         menu.0,
+        sel_prop.0.map(|(q, r, i, _)| (q, r, i)),
     );
     if *last == key {
         return;
@@ -840,6 +908,35 @@ fn rebuild_panel(
             text_line(p, "Tap another tile to move it.", 13.0, DIM);
             return;
         }
+        // A tapped tree, rock, bush or ore: name it and offer to harvest it.
+        if let Some((pq, pr, index, def)) = sel_prop.0
+            && let Some(reward) = tol_core::props::yield_of(def.class)
+        {
+            let name = prop_name(def.key);
+            text_line(p, name.clone(), 16.0, INK);
+            let gone = s
+                .depleted
+                .iter()
+                .any(|d| (d.q, d.r, d.prop) == (pq, pr, index) && d.respawn_at > s.server_now());
+            if !mine {
+                text_line(p, "Claim this land first to gather from it.", 13.0, DIM);
+            } else if gone {
+                text_line(p, "Already gathered; it will grow back.", 13.0, DIM);
+            } else {
+                button(
+                    p,
+                    Action::Harvest,
+                    true,
+                    &format!("{} {}", reward.verb, name.to_lowercase()),
+                    Some(format!(
+                        "+{} {}",
+                        reward.amount,
+                        resource_name(reward.resource).to_lowercase()
+                    )),
+                    Val::Percent(100.0),
+                );
+            }
+        }
         // Someone else's land and armies.
         if let Some(t) = s.foreign_tiles().into_iter().find(|t| (t.q, t.r) == (q, r)) {
             text_line(
@@ -903,43 +1000,20 @@ fn rebuild_panel(
                 let level = s.economy.as_ref().map_or(1, |e| e.settlement_level);
                 text_line(p, format!("Town hall - level {level}"), 16.0, INK);
                 text_line(p, "Health 100%", 14.0, DIM);
-                text_line(p, format!("Train {RECRUIT_SQUAD} soldiers:"), 14.0, DIM);
-                let military = &config.military;
-                p.spawn(Node {
-                    flex_wrap: FlexWrap::Wrap,
-                    column_gap: Val::Px(8.0),
-                    row_gap: Val::Px(8.0),
-                    ..default()
-                })
-                .with_children(|grid| {
-                    for (kind, name) in [
-                        (UnitKind::Spearman, "Spearmen"),
-                        (UnitKind::Archer, "Archers"),
-                        (UnitKind::Cavalry, "Cavalry"),
-                    ] {
-                        let cost = tol_core::economy::recruit_cost(military, kind, RECRUIT_SQUAD)
-                            .unwrap_or_default();
-                        let sub = [
-                            ("f", cost.food),
-                            ("w", cost.wood),
-                            ("s", cost.stone),
-                            ("g", cost.gold),
-                        ]
-                        .iter()
-                        .filter(|(_, v)| *v > 0)
-                        .map(|(n, v)| format!("{v}{n}"))
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                        button(
-                            grid,
-                            Action::Recruit(kind),
-                            true,
-                            name,
-                            Some(sub),
-                            Val::Percent(48.0),
-                        );
-                    }
-                });
+                let total = config.builders(level);
+                let busy = s.economy.as_ref().map_or(0, |e| e.queue.len()).min(total);
+                text_line(
+                    p,
+                    format!("Builders {}/{total} free", total - busy),
+                    14.0,
+                    INK,
+                );
+                text_line(
+                    p,
+                    "The town hall makes builders. Build a barracks, archery range or stable to train troops.",
+                    13.0,
+                    DIM,
+                );
             }
             Here::Built(b, upgrade) => {
                 text_line(
@@ -983,6 +1057,30 @@ fn rebuild_panel(
                 });
                 if b.damaged {
                     text_line(p, "Damaged: it produces less until repaired.", 13.0, DIM);
+                }
+                if let Some(kind) = b.kind.trains() {
+                    let military = &config.military;
+                    let cost = tol_core::economy::recruit_cost(military, kind, RECRUIT_SQUAD)
+                        .unwrap_or_default();
+                    let sub = [
+                        ("f", cost.food),
+                        ("w", cost.wood),
+                        ("s", cost.stone),
+                        ("g", cost.gold),
+                    ]
+                    .iter()
+                    .filter(|(_, v)| *v > 0)
+                    .map(|(n, v)| format!("{v}{n}"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                    button(
+                        p,
+                        Action::Recruit(kind),
+                        !b.damaged,
+                        &format!("Train {RECRUIT_SQUAD} {}", unit_name(kind)),
+                        Some(sub),
+                        Val::Percent(100.0),
+                    );
                 }
             }
             Here::Constructing(i) => {
@@ -1542,4 +1640,83 @@ fn rebuild_world_panel(
                 }
             });
         });
+}
+
+/// Props that were harvested stay hidden until the server says they have grown back.
+fn hide_depleted(session: Res<Session>, mut props: Query<(&crate::art::Prop, &mut Visibility)>) {
+    let now = session.state.server_now();
+    let gone = |tile: (i32, i32), index: u8| {
+        session
+            .state
+            .depleted
+            .iter()
+            .any(|d| (d.q, d.r, d.prop) == (tile.0, tile.1, index) && d.respawn_at > now)
+    };
+    for (prop, mut visibility) in &mut props {
+        let want = if gone(prop.tile, prop.index) {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+        visibility.set_if_neq(want);
+    }
+}
+
+/// `TOL_PROP=q,r,index` picks that prop once signed in, and `TOL_HARVEST=1` then gathers it (for checking the
+/// harvest without a pointer).
+fn dev_prop_hook(
+    session: Res<Session>,
+    api: Res<Api>,
+    world: Res<WorldMap>,
+    mut sel_prop: ResMut<SelectedProp>,
+    mut selected: ResMut<Selected>,
+    mut step: Local<u8>,
+) {
+    if *step >= 2 || !session.state.signed_in || session.state.economy.is_none() {
+        return;
+    }
+    let Ok(v) = std::env::var("TOL_PROP") else {
+        *step = 2;
+        return;
+    };
+    let mut n: Vec<i32> = v.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+    if v == "auto" {
+        // the first harvestable prop on my land
+        let mut tiles: Vec<&(i32, i32)> = session.state.territory.iter().collect();
+        tiles.sort();
+        if let Some((t, p)) = tiles.into_iter().find_map(|t| {
+            tol_core::props::tile_props(&world.config, AxialCoord::new(t.0, t.1))
+                .into_iter()
+                .find(|p| tol_core::props::yield_of(p.def.class).is_some())
+                .map(|p| (*t, p))
+        }) {
+            n = vec![t.0, t.1, i32::from(p.index)];
+        }
+    }
+    if n.len() != 3 {
+        *step = 2;
+        return;
+    }
+    let coord = AxialCoord::new(n[0], n[1]);
+    let Some(prop) = tol_core::props::tile_props(&world.config, coord)
+        .into_iter()
+        .find(|p| i32::from(p.index) == n[2])
+    else {
+        *step = 2;
+        return;
+    };
+    if *step == 0 {
+        sel_prop.0 = Some((n[0], n[1], prop.index, prop.def));
+        selected.0 = Some((n[0], n[1]));
+        *step = 1;
+        return;
+    }
+    *step = 2;
+    if std::env::var_os("TOL_HARVEST").is_some() {
+        api.send(Command::Harvest {
+            q: n[0],
+            r: n[1],
+            prop: prop.index,
+        });
+    }
 }

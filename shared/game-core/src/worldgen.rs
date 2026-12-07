@@ -21,6 +21,9 @@ const SALT_MOISTURE: u64 = 0x1D8E_4BAC_2F00_0002;
 const SALT_TEMPERATURE: u64 = 0x1D8E_4BAC_2F00_0003;
 const SALT_RESOURCE: u64 = 0x1D8E_4BAC_2F00_0004;
 const SALT_RICHNESS: u64 = 0x1D8E_4BAC_2F00_0005;
+const SALT_RIVER: u64 = 0x1D8E_4BAC_2F00_0006;
+const SALT_EDGE: u64 = 0x1D8E_4BAC_2F00_0007;
+const SALT_RELIEF: u64 = 0x1D8E_4BAC_2F00_0008;
 
 #[must_use]
 pub fn contains(config: &WorldConfig, coord: AxialCoord) -> bool {
@@ -36,7 +39,7 @@ pub fn generate_tile(config: &WorldConfig, coord: AxialCoord) -> Option<TileGene
     }
 
     let seed = config.seed as u64;
-    let terrain = classify_terrain(seed, coord);
+    let terrain = classify_terrain(seed, coord, config.height);
     let resource = select_resource(seed, coord, terrain);
     let richness = if resource.is_some() {
         (hash_unit(seed, i64::from(coord.q), i64::from(coord.r), SALT_RICHNESS) * 5.0).floor() as u8
@@ -69,51 +72,70 @@ pub fn generate_chunk(
     tiles
 }
 
-fn classify_terrain(seed: u64, coord: AxialCoord) -> TerrainType {
+/// Elevation below this is a lake.
+const WATER_LEVEL: f64 = 0.30;
+
+/// The terrain of one tile, from a few broad, slowly changing fields so regions are large and logical:
+/// lakes are single bodies, rivers are continuous ribbons, farmland sits on the lowlands beside water, swamp in
+/// the wet low ground by the shore, deserts form in the hot dry belt and fade through plains and hills, and
+/// forest covers the wet uplands. Small noise only roughens the borders.
+fn classify_terrain(seed: u64, coord: AxialCoord, rows: i32) -> TerrainType {
     let elevation_value = elevation(seed, coord);
-    if elevation_value < 0.255 {
+    if elevation_value < WATER_LEVEL {
         return TerrainType::Lake;
     }
 
-    let moisture = fbm(seed, coord, 26.0, SALT_MOISTURE, 3);
-    let temperature = fbm(seed, coord, 55.0, SALT_TEMPERATURE, 2);
-    let touches_water = hex::neighbors(coord)
-        .iter()
-        .any(|neighbour| elevation(seed, *neighbour) < 0.255);
-
-    if touches_water && elevation_value < 0.355 {
-        return TerrainType::CoastalLand;
-    }
-
-    if (elevation_value - 0.355).abs() < 0.008 && moisture > 0.48 {
+    // A ribbon of water where a slow noise field crosses its middle, only on lowland (never over hills).
+    let (px, py) = hex::hex_to_pixel(coord, 1.0);
+    let warp_x = f64::from(px) + (fbm(seed, coord, 17.0, SALT_RIVER ^ 0xA1, 2) - 0.5) * 22.0;
+    let warp_y = f64::from(py) + (fbm(seed, coord, 17.0, SALT_RIVER ^ 0xB2, 2) - 0.5) * 22.0;
+    let river = fbm_xy(seed, warp_x, warp_y, 46.0, SALT_RIVER, 2);
+    let relief = fbm(seed, coord, 44.0, SALT_RELIEF, 3);
+    if (river - 0.5).abs() < 0.016 && relief < 0.58 {
         return TerrainType::River;
     }
 
-    if elevation_value > 0.805 {
+    let (_, row) = hex::to_offset(coord);
+    let latitude = (f64::from(row) / f64::from(rows.max(1)) - 0.5).abs() * 2.0; // 0 at the middle, 1 at the poles
+    let heat = (fbm(seed, coord, 130.0, SALT_TEMPERATURE, 2) * 0.7 + (1.0 - latitude) * 0.3)
+        + (fbm(seed, coord, 7.0, SALT_EDGE, 2) - 0.5) * 0.06;
+    let rain = fbm(seed, coord, 84.0, SALT_MOISTURE, 2)
+        + (fbm(seed, coord, 7.0, SALT_EDGE ^ 1, 2) - 0.5) * 0.06;
+    let by_water = near_water(seed, coord, 4);
+    let shore = near_water(seed, coord, 1);
+
+    if shore && elevation_value < 0.37 {
+        return TerrainType::CoastalLand;
+    }
+    if relief > 0.69 {
         return TerrainType::Mountains;
     }
-
-    if elevation_value > 0.665 {
+    if relief > 0.60 {
         return TerrainType::Hills;
     }
-
-    if moisture < 0.235 && temperature > 0.575 {
+    if heat > 0.60 && rain < 0.40 {
         return TerrainType::Desert;
     }
-
-    if moisture > 0.785 && elevation_value < 0.43 {
+    if by_water && elevation_value < 0.44 && rain > 0.66 {
         return TerrainType::Swamp;
     }
-
-    if moisture > 0.715 && elevation_value < 0.56 {
+    if by_water && elevation_value < 0.52 && rain > 0.42 {
         return TerrainType::FertileLand;
     }
-
-    if moisture > 0.545 {
+    if rain > 0.56 {
         return TerrainType::Forest;
     }
-
     TerrainType::Plains
+}
+
+/// Is open water within `radius` tiles? (Sampled on rings, so a thin river counts.)
+fn near_water(seed: u64, coord: AxialCoord, radius: i32) -> bool {
+    (1..=radius).any(|r| {
+        hex::ring(coord, r)
+            .iter()
+            .step_by(if r > 1 { 2 } else { 1 })
+            .any(|c| elevation(seed, *c) < WATER_LEVEL)
+    })
 }
 
 fn select_resource(seed: u64, coord: AxialCoord, terrain: TerrainType) -> Option<ResourceKind> {
@@ -141,12 +163,18 @@ fn select_resource(seed: u64, coord: AxialCoord, terrain: TerrainType) -> Option
     }
 }
 
+/// Broad hills and basins (so water gathers in a few big bodies) with a little fine relief on top.
 fn elevation(seed: u64, coord: AxialCoord) -> f64 {
-    fbm(seed, coord, 20.0, SALT_ELEVATION, 3)
+    fbm(seed, coord, 36.0, SALT_ELEVATION, 3) * 0.78
+        + fbm(seed, coord, 9.0, SALT_ELEVATION ^ 0xF1, 2) * 0.22
 }
 
 fn fbm(seed: u64, coord: AxialCoord, scale: f64, salt: u64, octaves: u32) -> f64 {
     let (x, y) = hex::hex_to_pixel(coord, 1.0);
+    fbm_xy(seed, f64::from(x), f64::from(y), scale, salt, octaves)
+}
+
+fn fbm_xy(seed: u64, x: f64, y: f64, scale: f64, salt: u64, octaves: u32) -> f64 {
     let mut value = 0.0;
     let mut amplitude = 1.0;
     let mut frequency = 1.0;
@@ -156,8 +184,8 @@ fn fbm(seed: u64, coord: AxialCoord, scale: f64, salt: u64, octaves: u32) -> f64
         value += amplitude
             * value_noise(
                 seed,
-                f64::from(x) / scale * frequency,
-                f64::from(y) / scale * frequency,
+                x / scale * frequency,
+                y / scale * frequency,
                 salt ^ (u64::from(octave) << 32),
             );
         total_amplitude += amplitude;
@@ -320,6 +348,59 @@ mod tests {
                     assert_eq!(tile.richness, 0);
                 }
             }
+        }
+    }
+
+    /// Prints a region of the world as ASCII with terrain shares (run: cargo test -p tol-core print_region
+    /// -- --ignored --nocapture). A development aid for tuning the generator.
+    #[test]
+    #[ignore]
+    fn print_region() {
+        let config = WorldConfig::default();
+        let mut counts = std::collections::HashMap::new();
+        let origin: Vec<i32> = std::env::var("REGION")
+            .unwrap_or_else(|_| "40,60".into())
+            .split(',')
+            .filter_map(|v| v.parse().ok())
+            .collect();
+        let (c0, r0) = (origin[0], origin[1]);
+        for row in r0..r0 + 50 {
+            let mut line = String::new();
+            for col in c0..c0 + 120 {
+                let coord = hex::from_offset(col, row);
+                let t = generate_tile(&config, coord).map(|g| g.terrain);
+                if let Some(t) = t {
+                    *counts.entry(t.glyph()).or_insert(0_u32) += 1;
+                    line.push(t.glyph());
+                }
+            }
+            println!("{line}");
+        }
+        let total: u32 = counts.values().sum();
+        let mut shares: Vec<_> = counts.into_iter().collect();
+        shares.sort();
+        for (g, n) in shares {
+            println!("{g} {:.1}%", f64::from(n) * 100.0 / f64::from(total));
+        }
+    }
+
+    /// Terrain shares over the whole default world, sampled (development aid).
+    #[test]
+    #[ignore]
+    fn world_shares() {
+        let config = WorldConfig::default();
+        let mut counts = std::collections::BTreeMap::new();
+        let mut total = 0_u32;
+        for row in (0..256).step_by(3) {
+            for col in (0..256).step_by(3) {
+                if let Some(g) = generate_tile(&config, hex::from_offset(col, row)) {
+                    *counts.entry(g.terrain.glyph()).or_insert(0_u32) += 1;
+                    total += 1;
+                }
+            }
+        }
+        for (g, n) in counts {
+            println!("{g} {:.1}%", f64::from(n) * 100.0 / f64::from(total));
         }
     }
 }

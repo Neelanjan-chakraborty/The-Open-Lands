@@ -94,6 +94,42 @@ struct BuildingManifest {
     buildings: HashMap<String, BuildingMeta>,
 }
 
+#[derive(Deserialize)]
+struct WorkerActionMeta {
+    frames: u32,
+    frame_w: u32,
+    frame_h: u32,
+    fps: f32,
+    anchor: [u32; 2],
+}
+
+/// How much bigger than a normal building the town hall is drawn.
+pub const TOWNHALL_SCALE: f32 = 1.8;
+
+/// One action of the worker (idle, building, food, woodcutting, mining, fighting, hunting, walk) in one facing, as three
+/// layers: the base (the costume's cyan turned neutral), the player-colour layer and the logo slot.
+pub struct WorkerClip {
+    base: Handle<Image>,
+    team: Handle<Image>,
+    logo: Handle<Image>,
+    pub meta: ClipMeta,
+}
+
+/// The settlement's town hall: one standing sprite (no states), made like the other buildings.
+#[derive(Deserialize)]
+struct TownhallMeta {
+    cell: [f32; 2],
+    anchor: [f32; 2],
+}
+
+struct TownhallArt {
+    base: Handle<Image>,
+    team: Handle<Image>,
+    logo: Handle<Image>,
+    meta: TownhallMeta,
+}
+
+#[derive(Clone)]
 /// The packed art of one building: six states stacked in each layer atlas, plus the burning loop.
 struct BuildingArt {
     base: Handle<Image>,
@@ -134,6 +170,8 @@ pub struct Art {
     /// Soft round shadow (alpha falls off smoothly from the middle), stretched per object.
     shadow: Handle<Image>,
     buildings: HashMap<String, BuildingArt>,
+    townhall: Option<TownhallArt>,
+    worker: HashMap<(String, String), WorkerClip>, // (action, front|back)
     building_kinds: Vec<String>,
     building_states: Vec<String>,
     building_px_per_m: f32,
@@ -222,6 +260,56 @@ impl Art {
                 },
             );
         }
+        // The training buildings (codes 7-9) borrow another building's art until their own is modelled.
+        for (name, like) in [
+            ("barracks", "outpost"),
+            ("archery_range", "storehouse"),
+            ("stable", "lumberyard"),
+        ] {
+            if art.building_kinds.iter().any(|k| k == name) {
+                continue;
+            }
+            art.building_kinds.push(name.to_string());
+            if let Some(b) = art.buildings.get(like).cloned() {
+                art.buildings.insert(name.to_string(), b);
+            }
+        }
+
+        // The worker's actions (see tools/art/build_worker_actions.py): each is three strips and a meta entry.
+        let actions: HashMap<String, WorkerActionMeta> =
+            serde_json::from_str(include_str!("../assets/anim/worker_actions.json"))
+                .expect("worker_actions.json");
+        for (stem, m) in actions {
+            let mut parts = stem.trim_start_matches("worker_").rsplitn(2, '_');
+            let (Some(facing), Some(action)) = (parts.next(), parts.next()) else {
+                continue;
+            };
+            let layer = |suffix: &str| assets.load::<Image>(format!("anim/{stem}{suffix}.webp"));
+            art.worker.insert(
+                (action.to_string(), facing.to_string()),
+                WorkerClip {
+                    base: layer(""),
+                    team: layer("_team"),
+                    logo: layer("_logo"),
+                    meta: ClipMeta {
+                        frames: m.frames,
+                        frame_w: m.frame_w,
+                        frame_h: m.frame_h,
+                        fps: m.fps,
+                        anchor: m.anchor,
+                        file: String::new(),
+                    },
+                },
+            );
+        }
+
+        art.townhall = Some(TownhallArt {
+            base: assets.load("buildings/townhall_base.webp"),
+            team: assets.load("buildings/townhall_team.webp"),
+            logo: assets.load("buildings/townhall_logo.webp"),
+            meta: serde_json::from_str(include_str!("../assets/buildings/townhall.json"))
+                .expect("townhall.json"),
+        });
 
         let index: ClipIndex =
             serde_json::from_str(include_str!("../assets/anim/index.json")).expect("anim index");
@@ -299,76 +387,6 @@ pub(crate) fn texture_of(terrain: TerrainType) -> &'static str {
     }
 }
 
-/// Props that suit a terrain (atlas "sheet/name"), and the expected number per tile.
-fn props_of(terrain: TerrainType) -> (&'static [&'static str], f32) {
-    match terrain {
-        TerrainType::Plains => (
-            &[
-                "trees/oak",
-                "trees/birch",
-                "trees/apple_tree",
-                "plants/bush",
-                "plants/tall_grass",
-                "plants/wildflowers",
-                "plants/flowering_bush",
-            ],
-            0.55,
-        ),
-        TerrainType::Forest => (
-            &[
-                "trees/oak",
-                "trees/broadleaf",
-                "trees/pine",
-                "trees/birch",
-                "trees/maple_autumn",
-                "trees/cypress",
-            ],
-            2.2,
-        ),
-        TerrainType::Mountains => (
-            &[
-                "rocks/granite_boulder",
-                "rocks/standing_stone",
-                "rocks/slab",
-                "rocks/rock_pile",
-                "rocks/mossy_boulder",
-                "rocks/iron_ore",
-                "trees/pine",
-            ],
-            1.3,
-        ),
-        TerrainType::Hills => (
-            &[
-                "plants/bush",
-                "plants/tall_grass",
-                "rocks/mossy_boulder",
-                "rocks/pebbles",
-                "trees/sapling",
-            ],
-            1.0,
-        ),
-        TerrainType::Desert => (
-            &["plants/cactus", "plants/desert_shrub", "rocks/sandstone"],
-            0.6,
-        ),
-        TerrainType::River | TerrainType::Lake => (&["plants/reeds", "plants/lily_pads"], 0.3),
-        TerrainType::Swamp => (
-            &[
-                "trees/willow",
-                "trees/dead_tree",
-                "plants/reeds",
-                "plants/mushrooms",
-            ],
-            1.2,
-        ),
-        TerrainType::FertileLand => (
-            &["plants/wheat_sheaf", "rural/haystack", "rural/fence"],
-            0.8,
-        ),
-        TerrainType::CoastalLand => (&["rocks/pebbles", "trees/palm", "plants/tall_grass"], 0.5),
-    }
-}
-
 fn prop_scale(name: &str) -> f32 {
     WORLD_SCALE
         * match name.split('/').next() {
@@ -397,6 +415,12 @@ pub struct Prop {
     /// Where its base stands and how far its footprint reaches (its collision zone).
     pub pos: Vec2,
     pub radius: f32,
+    /// Which prop of which tile it is (the server names harvests this way), and what it is.
+    pub tile: (i32, i32),
+    pub index: u8,
+    pub def: &'static tol_core::props::PropDef,
+    /// Drawn height in world units (for tap hit tests on the crown).
+    pub height: f32,
 }
 
 /// What to draw for one map tile.
@@ -408,6 +432,8 @@ pub struct TileSpec {
     pub terrain: TerrainType,
     /// Where the tile sits in the world.
     pub centre: Vec2,
+    /// What stands on it (the shared, deterministic prop model).
+    pub props: Vec<tol_core::props::PlacedProp>,
     /// The six neighbours (axial coordinates, world centre, terrain), so borders can blend.
     pub neighbours: [((i32, i32), Vec2, TerrainType, bool); 6],
 }
@@ -439,9 +465,8 @@ pub(crate) fn spawn_props(
     instant: bool,
 ) {
     let at = (tile.q, tile.r);
-    let (candidates, density) = props_of(tile.terrain);
-    for p in visual::props_for_tile(tile.seed, tile.q, tile.r, candidates.len(), density, 3) {
-        let key = candidates[p.choice];
+    for p in &tile.props {
+        let key = p.def.key;
         let Some(atlas) = art.sprite(key) else {
             continue;
         };
@@ -459,10 +484,17 @@ pub(crate) fn spawn_props(
                 tile.seed,
                 tile.q,
                 tile.r,
-                0xFADE + p.choice as u64,
+                0xFADE + u64::from(p.index),
             )) * 0.6;
         commands.entity(entity).try_insert((
-            Prop { pos, radius },
+            Prop {
+                pos,
+                radius,
+                tile: at,
+                index: p.index,
+                def: p.def,
+                height: atlas.rect.height() * scale,
+            },
             TileOf(at),
             if instant {
                 Fade::instant()
@@ -772,7 +804,7 @@ pub fn spawn_unit(
 }
 
 /// The colour a team layer is multiplied by: the layer is shaded grey (about 0.8), so brighten to keep the colour true.
-fn team_tint(c: Color) -> Color {
+pub(crate) fn team_tint(c: Color) -> Color {
     let l = c.to_linear();
     Color::linear_rgb(l.red * 1.25, l.green * 1.25, l.blue * 1.25)
 }
@@ -781,6 +813,155 @@ fn team_tint(c: Color) -> Color {
 pub fn team_colour(index: usize) -> Color {
     let (r, g, b) = TEAM_PALETTE[index % TEAM_PALETTE.len()];
     Color::srgb(r, g, b)
+}
+
+/// Marks the sprite of a worker's current action (a child of the worker), so it can be swapped for another.
+#[derive(Component)]
+pub struct WorkerVisual;
+
+impl Art {
+    pub fn has_worker(&self, action: &str, facing: &str) -> bool {
+        self.worker
+            .contains_key(&(action.to_string(), facing.to_string()))
+    }
+}
+
+/// Give `root` the visual of a worker doing `action` facing `front` or `back`: the base, the player-colour layer
+/// (tinted with `team`) and the blank logo slot, all animated together. `mirror` flips it left-right. Returns false
+/// if that clip does not exist. The first appearance fades in; swapping actions (`instant`) does not.
+#[allow(clippy::too_many_arguments)]
+pub fn attach_worker(
+    commands: &mut Commands,
+    art: &Art,
+    root: Entity,
+    action: &str,
+    facing: &str,
+    team: Color,
+    mirror: bool,
+    instant: bool,
+) -> bool {
+    let Some(clip) = art.worker.get(&(action.to_string(), facing.to_string())) else {
+        return false;
+    };
+    let m = clip.meta.clone();
+    let (fw, fh) = (m.frame_w as f32, m.frame_h as f32);
+    let size = Vec2::new(fw, fh) * UNIT_SCALE;
+    let ax = if mirror {
+        fw - m.anchor[0] as f32
+    } else {
+        m.anchor[0] as f32
+    };
+    let anchor = bevy::sprite::Anchor(Vec2::new(ax / fw - 0.5, 0.5 - m.anchor[1] as f32 / fh));
+    let fade = || {
+        if instant {
+            Fade::instant()
+        } else {
+            Fade::after(0.0)
+        }
+    };
+    let layer = |image: &Handle<Image>, color: Color, z: f32| {
+        let mut sprite = Sprite::from_image(image.clone());
+        sprite.rect = Some(Rect::new(0.0, 0.0, fw, fh));
+        sprite.custom_size = Some(size);
+        sprite.flip_x = mirror;
+        sprite.color = if instant {
+            color
+        } else {
+            color.with_alpha(0.0)
+        };
+        (
+            sprite,
+            anchor,
+            Anim {
+                clip: Clip {
+                    image: image.clone(),
+                    meta: m.clone(),
+                },
+                time: 0.0,
+            },
+            Transform::from_xyz(0.0, 0.0, z),
+        )
+    };
+    let base = commands
+        .spawn((
+            layer(&clip.base, Color::WHITE, 0.0),
+            fade(),
+            WorkerVisual,
+            ChildOf(root),
+        ))
+        .id();
+    commands.spawn((
+        layer(&clip.team, team_tint(team), 0.001),
+        fade(),
+        ChildOf(base),
+    ));
+    // the logo slot stays plain white: a blank patch now, a culture's emblem later
+    commands.spawn((
+        layer(&clip.logo, Color::WHITE, 0.002),
+        fade(),
+        ChildOf(base),
+    ));
+    add_shadow(
+        commands,
+        art,
+        base,
+        Vec2::ZERO,
+        fw * UNIT_SCALE * 0.75,
+        0.75,
+    );
+    true
+}
+
+/// Draw the settlement's town hall standing at `centre` (the capital tile), with the player's colour on the flag,
+/// banner and trim and the blank logo slot on the banner.
+pub fn spawn_townhall(
+    commands: &mut Commands,
+    art: &Art,
+    team: Color,
+    centre: Vec2,
+) -> Option<Entity> {
+    let t = art.townhall.as_ref()?;
+    let [cw, ch] = t.meta.cell;
+    // the town hall is drawn larger than any other building: it is the heart of the settlement
+    let scale = TOWNHALL_SCALE * BUILDING_UNITS_PER_METRE / art.building_px_per_m;
+    let layer = |image: &Handle<Image>, color: Color| {
+        let mut sprite = Sprite::from_image(image.clone());
+        sprite.custom_size = Some(Vec2::new(cw, ch) * scale);
+        sprite.color = color.with_alpha(0.0);
+        sprite
+    };
+    let anchor = bevy::sprite::Anchor(Vec2::new(
+        t.meta.anchor[0] / cw - 0.5,
+        0.5 - t.meta.anchor[1] / ch,
+    ));
+    let root = commands
+        .spawn((
+            layer(&t.base, Color::WHITE),
+            anchor,
+            Transform::from_xyz(centre.x, centre.y, depth(centre.y)),
+            Fade::after(0.0),
+        ))
+        .id();
+    let team_layer = commands
+        .spawn((
+            layer(&t.team, team_tint(team)),
+            anchor,
+            Transform::from_xyz(0.0, 0.0, 0.001),
+            Fade::after(0.0),
+        ))
+        .id();
+    let logo_layer = commands
+        .spawn((
+            layer(&t.logo, team_tint(team)),
+            anchor,
+            Transform::from_xyz(0.0, 0.0, 0.002),
+            Fade::after(0.0),
+        ))
+        .id();
+    commands
+        .entity(root)
+        .add_children(&[team_layer, logo_layer]);
+    Some(root)
 }
 
 /// A translucent copy of a finished building standing at `centre`, tinted green or red: the preview shown while

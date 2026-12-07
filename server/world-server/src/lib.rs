@@ -8,6 +8,7 @@ mod chronicle;
 mod clock;
 mod economy;
 mod error;
+mod harvest;
 mod history;
 mod kingdom;
 mod live;
@@ -20,6 +21,7 @@ mod service;
 mod social;
 mod spacetime;
 mod territory;
+mod traffic;
 mod tribute;
 mod vision;
 
@@ -30,6 +32,7 @@ pub use error::{
     AllyError, ConquestError, EconomyError, KingdomError, MilitaryError, SocialError,
     TerritoryError, WorldError,
 };
+pub use harvest::DepletedProp;
 pub use history::{HistoryRow, LifetimeStats, Period, RankRow, Scope, WarSideRow};
 pub use kingdom::{KingdomView, MemberView, TreatyRow, WarRow};
 pub use live::{LiveRegistry, LiveView, PresenceGuard};

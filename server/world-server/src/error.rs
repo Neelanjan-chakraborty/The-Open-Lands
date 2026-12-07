@@ -74,6 +74,12 @@ pub enum EconomyError {
     Obstructed,
     #[error("buildings need an empty tile between them")]
     TooClose,
+    #[error("that cannot be harvested")]
+    NotHarvestable,
+    #[error("it has not grown back yet")]
+    Depleted,
+    #[error("your storage for that resource is full")]
+    StorageFull,
     #[error("building not found")]
     BuildingNotFound,
     #[error("your homeland is permanent and cannot be relocated")]
@@ -125,6 +131,8 @@ pub enum MilitaryError {
     InvalidTroops,
     #[error("not enough army supply capacity")]
     SupplyExceeded,
+    #[error("troops are trained in buildings: build a barracks, archery range or stable first")]
+    NeedsTrainingBuilding,
     #[error("destination is outside the world")]
     InvalidDestination,
     #[error("destination is impassable")]

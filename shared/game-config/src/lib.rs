@@ -640,7 +640,11 @@ pub struct EconomyConfig {
     pub buildings: Vec<BuildingDef>,
     /// Index 0 is settlement level 1.
     pub settlement_levels: Vec<SettlementLevelDef>,
+    /// Builders at settlement level 1: how many constructions can run at once.
     pub max_queue_items: usize,
+    /// Extra builders for each settlement level above 1.
+    #[serde(default = "default_builders_per_level")]
+    pub builders_per_level: usize,
     pub cancel_refund_percent: i64,
     #[serde(default)]
     pub military: MilitaryConfig,
@@ -756,6 +760,18 @@ impl Default for EconomyConfig {
                     })
                     .collect(),
             },
+            BuildingDef {
+                kind: BuildingKind::Barracks,
+                levels: building_levels(cost(0, 120, 80, 40), 240, 2, None, 0, 0, 3),
+            },
+            BuildingDef {
+                kind: BuildingKind::ArcheryRange,
+                levels: building_levels(cost(0, 140, 60, 60), 270, 2, None, 0, 0, 3),
+            },
+            BuildingDef {
+                kind: BuildingKind::Stable,
+                levels: building_levels(cost(40, 160, 80, 100), 330, 2, None, 0, 0, 3),
+            },
         ];
         let settlement_levels = (1_i64..=5)
             .map(|level| {
@@ -783,6 +799,7 @@ impl Default for EconomyConfig {
             buildings,
             settlement_levels,
             max_queue_items: 2,
+            builders_per_level: default_builders_per_level(),
             cancel_refund_percent: 50,
             military: MilitaryConfig::default(),
             refuge: RefugeConfig::default(),
@@ -792,7 +809,18 @@ impl Default for EconomyConfig {
     }
 }
 
+const fn default_builders_per_level() -> usize {
+    1
+}
+
 impl EconomyConfig {
+    /// Builders the Town Hall provides at this settlement level (settlement level 1 = `max_queue_items`).
+    #[must_use]
+    pub fn builders(&self, settlement_level: i32) -> usize {
+        let extra = usize::try_from(settlement_level.saturating_sub(1)).unwrap_or(0);
+        self.max_queue_items + extra * self.builders_per_level
+    }
+
     /// Parse and validate an economy configuration from JSON.
     pub fn from_json(text: &str) -> Result<Self, ConfigError> {
         let config: Self = serde_json::from_str(text)

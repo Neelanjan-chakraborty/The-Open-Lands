@@ -220,3 +220,74 @@ pub async fn collect_claims(
         economy: outcome.snapshot.into_dto(),
     }))
 }
+
+pub async fn harvest(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<tol_protocol::harvest::HarvestRequest>,
+) -> Result<Json<CollectResponse>, AppError> {
+    let outcome = state
+        .world
+        .harvest(
+            user.player_id,
+            tol_model::AxialCoord::new(request.q, request.r),
+            request.prop,
+        )
+        .await?;
+    Ok(Json(CollectResponse {
+        gained: amounts(outcome.gained),
+        economy: outcome.snapshot.into_dto(),
+    }))
+}
+
+#[derive(serde::Deserialize)]
+pub struct DepletedQuery {
+    q: Option<i32>,
+    r: Option<i32>,
+    radius: Option<i32>,
+}
+
+pub async fn depleted_props(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    axum::extract::Query(query): axum::extract::Query<DepletedQuery>,
+) -> Result<Json<tol_protocol::harvest::DepletedPropsResponse>, AppError> {
+    let rows = state
+        .world
+        .depleted_props(
+            tol_model::AxialCoord::new(query.q.unwrap_or(0), query.r.unwrap_or(0)),
+            query.radius.unwrap_or(12),
+        )
+        .await?;
+    Ok(Json(tol_protocol::harvest::DepletedPropsResponse {
+        props: rows
+            .into_iter()
+            .map(|p| tol_protocol::harvest::DepletedPropDto {
+                q: p.q,
+                r: p.r,
+                prop: p.index,
+                respawn_at: p.respawn_at,
+            })
+            .collect(),
+    }))
+}
+
+pub async fn traffic(
+    State(state): State<AppState>,
+    _user: AuthUser,
+    axum::extract::Query(query): axum::extract::Query<DepletedQuery>,
+) -> Result<Json<tol_protocol::harvest::TrafficResponse>, AppError> {
+    let rows = state
+        .world
+        .traffic(
+            tol_model::AxialCoord::new(query.q.unwrap_or(0), query.r.unwrap_or(0)),
+            query.radius.unwrap_or(24),
+        )
+        .await?;
+    Ok(Json(tol_protocol::harvest::TrafficResponse {
+        tiles: rows
+            .into_iter()
+            .map(|(q, r, wear)| tol_protocol::harvest::TrafficTileDto { q, r, wear })
+            .collect(),
+    }))
+}

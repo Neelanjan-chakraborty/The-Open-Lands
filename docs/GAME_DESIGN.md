@@ -27,7 +27,7 @@ Design pillars:
 3. **Claim.** Spend gold to claim adjacent claimable hexes. Water cannot be claimed.
 4. **Produce.** Build resource buildings and upgrade the settlement. Food, wood, stone, and gold accrue over time.
 5. **Expand.** Increase supply range and population capacity. Choose dense tall development or wide territorial control.
-6. **Project power.** Recruit armies, fortify borders, raid rivals, or guarantee allies.
+6. **Project power.** Builders (from the Town Hall) raise Barracks, Archery Ranges and Stables, which train the armies; recruit armies, fortify borders, raid rivals, or guarantee allies.
 7. **Persist.** The world continues while offline; returning players collect production and respond to events.
 
 ## Territory and claiming
@@ -153,3 +153,20 @@ Not yet implemented:
 - Client authentication, map interaction, and live streaming.
 
 Phases III (economy, buildings), IV (armies, movement, combat) and -5 (homelands, provinces, sieges, kingdoms, chronicle) are implemented. Phase V (chat, alliances, leaderboards, real-time battles) is implemented on top of it. Phase VI is the client.
+
+## Land, props and paths
+
+Terrain (`tol-core::worldgen`, version 2) comes from a few broad fields so regions are logical: lakes are single
+bodies with a shore, rivers are continuous ribbons, farmland and swamp only form on lowland by the water, deserts in
+the hot dry belt, forest on wet ground, hills and mountains from a separate relief field. Open meadows (`props::in_clearing`)
+carry almost no props, and new players are placed in open meadow beside the previous settler. Trees and bushes keep off
+the shore; water carries only reeds and lilies. Tap a tree, rock, bush, ore or crop on your own land to gather it; it
+grows back later. Roads between finished buildings are visual; separately, ground that armies keep marching over wears
+into a faint path that grows clearer with use and fades when abandoned.
+
+Changing the generator changes terrain for a given seed: a world created earlier keeps its cached tiles but the client
+would draw the new terrain, so start a fresh world (`WORLD_NAME`) after pulling a generator change.
+
+## Builders and training buildings
+
+The Town Hall produces builders, never troops. The number of builders is how many constructions or upgrades can run at once: `max_queue_items` (2) at settlement level 1, plus `builders_per_level` (1) for each level above. Troops come from buildings that builders construct: Barracks (spearmen), Archery Range (archers) and Stable (cavalry); an Outpost only adds militia. A damaged or unfinished training building cannot train. Training is still instant apart from the recruit cooldown, supply cap and cost; per-building training queues and level bonuses are not built yet. Their art is borrowed from the Outpost, Storehouse and Lumberyard until modelled.

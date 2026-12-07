@@ -54,6 +54,12 @@ pub enum Command {
     AcceptOffer {
         id: uuid::Uuid,
     },
+    /// Cut, mine or forage a prop on my land.
+    Harvest {
+        q: i32,
+        r: i32,
+        prop: u8,
+    },
     /// Train a new army at the town hall.
     Recruit {
         troops: Troops,
@@ -87,6 +93,13 @@ pub struct ApiState {
     pub armies: Vec<ArmyDto>,
     /// What I can see of other players (their land, armies and any buildings allies share).
     pub vision: Option<tol_protocol::VisionResponse>,
+    /// Worn ground (desire paths): tiles that marching armies keep crossing, with their wear.
+    pub traffic: Vec<tol_protocol::harvest::TrafficTileDto>,
+    /// The last prop I harvested (tile, prop index) and a counter that changes with each one.
+    pub last_harvest: Option<(i32, i32, u8)>,
+    pub harvest_seq: u64,
+    /// Props that are gone for now, until they grow back.
+    pub depleted: Vec<tol_protocol::harvest::DepletedPropDto>,
     /// The social side: chat, the leaderboard and alliance offers.
     pub social: Social,
     /// Tiles I own.
@@ -444,8 +457,18 @@ fn refresh(http: &Http, shared: &Arc<Mutex<ApiState>>, full: bool) -> Result<(),
         http.call("GET", &format!("/vision?q={q}&r={r}&radius=12"), None)
             .ok()
     });
+    let depleted: Option<tol_protocol::harvest::DepletedPropsResponse> = home.and_then(|(q, r)| {
+        http.call("GET", &format!("/harvested?q={q}&r={r}&radius=16"), None)
+            .ok()
+    });
+    let traffic: Option<tol_protocol::harvest::TrafficResponse> = home.and_then(|(q, r)| {
+        http.call("GET", &format!("/traffic?q={q}&r={r}&radius=30"), None)
+            .ok()
+    });
     let social = read_social(http);
     set(shared, |s| {
+        s.traffic = traffic.map(|t| t.tiles).unwrap_or_default();
+        s.depleted = depleted.map(|d| d.props).unwrap_or_default();
         s.set_economy(economy);
         s.armies = armies.armies;
         s.vision = vision;
@@ -492,6 +515,23 @@ fn handle(http: &Http, shared: &Arc<Mutex<ApiState>>, command: Command) -> Resul
             set(shared, |s| {
                 s.social = social;
                 s.message = Some("Alliance formed".into());
+            });
+        }
+        Command::Harvest { q, r, prop } => {
+            let body = serde_json::to_value(tol_protocol::harvest::HarvestRequest { q, r, prop })
+                .map_err(Failure::net)?;
+            let done: CollectResponse = http.call("POST", "/harvest", Some(body))?;
+            let depleted: tol_protocol::harvest::DepletedPropsResponse =
+                http.call("GET", &format!("/harvested?q={q}&r={r}&radius=16"), None)?;
+            set(shared, |s| {
+                s.set_economy(done.economy);
+                s.depleted = depleted.props;
+                s.last_harvest = Some((q, r, prop));
+                s.harvest_seq += 1;
+                s.message = Some(format!(
+                    "Gathered {} food, {} wood, {} stone, {} gold",
+                    done.gained.food, done.gained.wood, done.gained.stone, done.gained.gold
+                ));
             });
         }
         Command::Recruit { troops } => {

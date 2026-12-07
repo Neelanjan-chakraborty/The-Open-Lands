@@ -66,6 +66,54 @@ pub async fn harness_with(territory: TerritoryConfig) -> Option<Harness> {
     })
 }
 
+/// Troops are trained in buildings, so tests that recruit first get one of each training building (finished,
+/// inserted directly on free land the player owns, so no build time is spent).
+pub trait RecruitTrained {
+    async fn recruit_trained(
+        &self,
+        player: PlayerId,
+        name: Option<String>,
+        troops: Troops,
+    ) -> Result<tol_world::RecruitOutcome, tol_world::MilitaryError>;
+}
+
+impl RecruitTrained for WorldService {
+    async fn recruit_trained(
+        &self,
+        player: PlayerId,
+        name: Option<String>,
+        troops: Troops,
+    ) -> Result<tol_world::RecruitOutcome, tol_world::MilitaryError> {
+        for kind in [
+            tol_model::BuildingKind::Barracks,
+            tol_model::BuildingKind::ArcheryRange,
+            tol_model::BuildingKind::Stable,
+        ] {
+            sqlx::query(
+                "INSERT INTO buildings (id, world_id, player_id, settlement_id, tile_id, kind) \
+                 SELECT $1, $2, $3, s.id, \
+                        (SELECT t.id FROM world_tiles t \
+                         WHERE t.world_id = $2 AND t.owner_player_id = $3 AND t.id <> s.tile_id \
+                           AND NOT EXISTS (SELECT 1 FROM buildings b WHERE b.tile_id = t.id) \
+                           AND NOT EXISTS (SELECT 1 FROM construction_queue c \
+                                           WHERE c.tile_id = t.id AND c.status = 'pending') \
+                         ORDER BY t.q DESC, t.r DESC LIMIT 1), $4 \
+                 FROM settlements s \
+                 WHERE s.player_id = $3 \
+                   AND NOT EXISTS (SELECT 1 FROM buildings b WHERE b.player_id = $3 AND b.kind = $4)",
+            )
+            .bind(Uuid::now_v7())
+            .bind(self.record().id)
+            .bind(player.as_uuid())
+            .bind(kind.code())
+            .execute(self.pool())
+            .await
+            .unwrap();
+        }
+        self.recruit(player, name, troops).await
+    }
+}
+
 impl Harness {
     pub async fn add_player(&self, protected_until: DateTime<Utc>) -> Player {
         let user = Uuid::now_v7();
@@ -166,7 +214,11 @@ impl Harness {
                 let free = tol_core::worldgen::generate_tile(&WorldConfig::default(), next)
                     .is_some_and(|generated| generated.terrain.is_claimable())
                     && self.owner(next).await.is_none();
+                // a province of its own: none of its tiles touch the attacker's homeland
                 if free
+                    && tol_core::province::province_tiles(tol_core::province::province_of(next))
+                        .iter()
+                        .all(|t| hex::distance(*t, near) > 1)
                     && self.can_reach(near, next)
                     && self.service.claim_tile(player.id, next).await.is_ok()
                 {
@@ -211,7 +263,11 @@ impl Harness {
     ) -> tol_model::Army {
         self.set_amounts(player.id, 1_000, 1_000, 1_000, 1_000)
             .await;
-        let recruited = self.service.recruit(player.id, None, troops).await.unwrap();
+        let recruited = self
+            .service
+            .recruit_trained(player.id, None, troops)
+            .await
+            .unwrap();
         self.clock.advance(TimeDelta::seconds(11));
         self.service
             .move_army(player.id, recruited.army.id, target)

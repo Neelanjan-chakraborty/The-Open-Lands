@@ -431,6 +431,9 @@ struct LiveEntity;
 /// The player's own buildings as the server's economy snapshot reports them: built ones, and builds under way
 /// (a foundation for the first 40%, then the rising frame), for when there is no live mirror.
 /// My armies from the API (when there is no live mirror).
+/// `LiveBuilding.kind` of the town hall.
+const TOWNHALL_KIND: i16 = -1;
+
 fn session_armies(session: &api::Session) -> Vec<live::LiveArmy> {
     let mut out: Vec<live::LiveArmy> = session
         .state
@@ -563,11 +566,23 @@ fn sync_live_world(
     };
     // The mirror when it is connected; otherwise what the server's economy says.
     let live_now = &state.current;
-    let (buildings, armies) = if live_now.connected {
+    let (mut buildings, armies) = if live_now.connected {
         (live_now.buildings.clone(), live_now.armies.clone())
     } else {
         (session_buildings(&session), session_armies(&session))
     };
+    // The town hall stands on the capital (kind -1 marks it: it is not a building you can place).
+    if let Some((q, r)) = live_now.home.or(session.state.home) {
+        buildings.push(live::LiveBuilding {
+            id: "townhall".into(),
+            q,
+            r,
+            kind: TOWNHALL_KIND,
+            level: 1,
+            mine: true,
+            state: "built",
+        });
+    }
     if last.0 == buildings && last.1 == armies {
         return;
     }
@@ -578,6 +593,15 @@ fn sync_live_world(
     blockers.live.clear();
     for building in &buildings {
         let at = tile_pos((building.q, building.r));
+        if building.kind == TOWNHALL_KIND {
+            blockers.live.push((at, 38.0));
+            world::clear_props(&mut commands, &props, at, 38.0);
+            if let Some(entity) = art::spawn_townhall(&mut commands, &art, art::team_colour(1), at)
+            {
+                commands.entity(entity).insert(LiveEntity);
+            }
+            continue;
+        }
         let radius = art::building_radius(&art, building.kind);
         blockers.live.push((at, radius));
         world::clear_props(&mut commands, &props, at, radius);

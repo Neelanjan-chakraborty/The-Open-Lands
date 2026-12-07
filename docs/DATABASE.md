@@ -289,3 +289,10 @@ Outposts need no table: they are `buildings` rows of kind 6 (the extracted resou
 ### Building states (migration 0017)
 
 `buildings.condition` also allows `ruined`. `mirror_building` now carries `state` (`constructing` from a pending `construction_queue` build, `fire` while a live battle is open on the tile, `burnt` for `ruined`, `broken` for `damaged`, else `built`) plus `since_us`/`until_us` for construction. New triggers: `mirror_construction` on `construction_queue` and `mirror_battle_state` on `live_battles` (touches the buildings on the battle's tile so the normal building trigger re-emits them). Rollback: `database/rollbacks/0017_down.sql`.
+
+## harvested_props, tile_traffic (migrations 0018, 0019)
+
+`harvested_props (world_id, q, r, prop_index, harvested_by, harvested_at, respawn_at)` holds props that are gone until
+`respawn_at`. `tile_traffic (world_id, q, r, wear, updated_at)` counts crossings by marching armies; the stored wear is
+as of `updated_at` and decays with `tol_core::traffic::HALF_LIFE_SECS` when read. Rollbacks: `database/rollbacks/0018_down.sql`,
+`0019_down.sql`.

@@ -411,7 +411,7 @@ Rules:
 - Hunger: the food bill is paid from the stockpile. While the food store is empty and the net rate is negative, 10% of every army (at least one soldier per unit type) deserts each hour, until the bill is covered. Deserters are logged as `army.deserted` events.
 - Units: `spearman` (6 atk / 10 def), `archer` (10 / 5), `cavalry` (14 / 8, twice the speed, 2 supply). Each costs resources and eats food every hour; the food rate shown in the economy is net of army upkeep and may be negative.
 - Supply cap: `12 + 8 × settlement level`, counted across all of a player's armies.
-- Recruits appear at the settlement. Reinforcement only works for an idle army standing on the settlement tile. Both set a short `ready_at` cooldown.
+- Troops are trained in buildings: every unit kind in an order needs a finished, undamaged Barracks (spearmen), Archery Range (archers) or Stable (cavalry); otherwise `409 NEEDS_TRAINING_BUILDING`. The Town Hall trains builders only. Recruits appear at the settlement. Reinforcement only works for an idle army standing on the settlement tile. Both set a short `ready_at` cooldown.
 - Movement: one order per idle, ready army, to a land tile within 12 hexes. Cost uses A\* over deterministic terrain (mountains and swamps are slow, water is impassable); speed is the slowest unit in the army; `arrives_at = now + route time`.
 - Arrival: an unowned or own tile stations the army (and records *intel* on that province). Hostile land needs an **active war** with its owner, otherwise the army is repelled; protected land also repels. Otherwise a battle is fought against the owner's idle armies on that tile, plus free militia and fortification on a homeland settlement tile. Enemy armies standing on land that is not theirs can also be fought (this is how an occupier is beaten) when the two sides are at war.
 - Resolution: **every clash is fought by the deterministic real-time engine** (`tol_core::realtime`), seeded from the world seed, army, tile and arrival time. If nobody is connected it runs headless and instantly, so no one ever waits; if a participant is connected it is held open as a *live battle* (below). Defenders get terrain, fortification and free militia on a homeland settlement tile. The loser is routed (lost) unless it *retreated* in time; survivors are applied exactly. A winner plunders 20% of the loser's stockpile (bounded by free storage; resources are conserved). A battle never transfers land.
@@ -603,3 +603,15 @@ curl -s -X POST http://localhost:8080/api/v1/territory/claims \
   -H 'content-type: application/json' \
   -d '{"q":5,"r":2}'
 ```
+
+## Harvesting and worn ground
+
+Props (trees, bushes, rocks, ore, crops) come from the world seed (`tol-core::props`), so the server stores only what has
+been taken.
+
+- `POST /harvest` `{ q, r, prop }` — gather the `prop`-th prop of a tile you own. Returns `{ gained, economy }` like
+  `/economy/collect`. A tree gives 15 wood (back in 4 h), a bush or crop food, a rock stone, an ore rock gold (back in
+  24 h). Errors: `403 TILE_NOT_OWNED`, `422 NOT_HARVESTABLE`, `409 PROP_DEPLETED`, `409 STORAGE_FULL`, `422 INVALID_LOCATION`.
+- `GET /harvested?q=&r=&radius=` — props near a tile that have not grown back, with `respawn_at`.
+- `GET /traffic?q=&r=&radius=` — desire paths: tiles marching armies keep crossing, with their current wear (decays with
+  a 3-day half-life; shown from wear 2, fully from 16). Every ordered march adds one crossing to each tile it walks.

@@ -20,7 +20,7 @@ use tol_model::{
 };
 use uuid::Uuid;
 
-use crate::{EconomyError, EconomySnapshot, MilitaryError, WorldService};
+use crate::{EconomyError, EconomySnapshot, MilitaryError, WorldService, economy::Settled};
 
 #[derive(Debug, Clone)]
 pub struct RecruitOutcome {
@@ -142,6 +142,7 @@ impl WorldService {
         validate_order(config.max_recruit_per_order, &troops)?;
 
         let mut settled = self.begin_settled(player_id).await?;
+        check_training_buildings(&settled, &troops)?;
         let existing = self
             .standing_troops(&mut settled.transaction, player_id)
             .await?;
@@ -230,6 +231,7 @@ impl WorldService {
             return Err(MilitaryError::ArmyNotAtSettlement);
         }
 
+        check_training_buildings(&settled, &troops)?;
         let existing = self
             .standing_troops(&mut settled.transaction, player_id)
             .await?;
@@ -382,6 +384,10 @@ impl WorldService {
         )
         .ok_or(MilitaryError::Unreachable)?;
         let arrives_at = now + TimeDelta::seconds(path.seconds);
+        let walked: Vec<AxialCoord> = std::iter::once(army.coord)
+            .chain(path.tiles.iter().copied())
+            .collect();
+        self.record_traffic(&mut transaction, &walked, now).await?;
 
         sqlx::query(
             r#"
@@ -1181,6 +1187,24 @@ impl WorldService {
             .map(ArmyRow::into_army)
             .transpose()
     }
+}
+
+/// The Town Hall trains builders, never troops: every unit kind in the order needs a finished, undamaged
+/// building of the matching kind (barracks, archery range or stable).
+fn check_training_buildings(settled: &Settled, troops: &Troops) -> Result<(), MilitaryError> {
+    for kind in tol_model::UnitKind::ALL {
+        if troops.get(kind) <= 0 {
+            continue;
+        }
+        let trained = settled
+            .buildings
+            .iter()
+            .any(|b| !b.damaged && b.kind.trains() == Some(kind));
+        if !trained {
+            return Err(MilitaryError::NeedsTrainingBuilding);
+        }
+    }
+    Ok(())
 }
 
 fn validate_order(max: i32, troops: &Troops) -> Result<(), MilitaryError> {

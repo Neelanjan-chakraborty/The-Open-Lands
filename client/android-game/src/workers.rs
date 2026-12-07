@@ -11,7 +11,7 @@ use tol_model::{BuildingKind, QueueKind};
 
 use crate::{
     api::Session,
-    art::{self, Art, HEX_SIZE, Paused},
+    art::{self, Art, HEX_SIZE},
     world::{Blockers, tile_pos},
 };
 
@@ -28,6 +28,8 @@ enum Phase {
     Returning,
 }
 
+/// A construction worker. The entity is just a position; its look (the walking or building clip) is a child that is
+/// swapped when the action changes.
 #[derive(Component)]
 struct Worker {
     item: String,
@@ -36,6 +38,14 @@ struct Worker {
     pos: Vec2,
     phase: Phase,
     clock: f32,
+    /// What is attached now: (action, facing, mirrored).
+    look: (&'static str, &'static str, bool),
+}
+
+/// A short-lived worker shown gathering a prop you just harvested (woodcutting, foraging or mining).
+#[derive(Component)]
+struct Gatherer {
+    left: f32,
 }
 
 /// A puff of dust at the building site.
@@ -48,7 +58,10 @@ pub struct WorkersPlugin;
 
 impl Plugin for WorkersPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, (sync_workers, move_workers, fade_dust).chain());
+        app.add_systems(
+            Update,
+            (sync_workers, move_workers, harvest_effects, fade_dust).chain(),
+        );
     }
 }
 
@@ -122,18 +135,32 @@ fn sync_workers(
         }
         let site = stand_point((q, r), &blockers);
         let home = home_for(tile_pos((q, r)), &session);
-        let Some(entity) = art::spawn_unit(&mut commands, &art, "worker", "walk", "front", home)
-        else {
-            continue;
-        };
-        commands.entity(entity).insert(Worker {
-            item: id,
-            site,
-            home,
-            pos: home,
-            phase: Phase::ToSite,
-            clock: 0.0,
-        });
+        let look = ("walk", "front", false);
+        let root = commands
+            .spawn((
+                Transform::from_xyz(home.x, home.y, art::depth(home.y)),
+                Visibility::default(),
+                Worker {
+                    item: id,
+                    site,
+                    home,
+                    pos: home,
+                    phase: Phase::ToSite,
+                    clock: 0.0,
+                    look,
+                },
+            ))
+            .id();
+        art::attach_worker(
+            &mut commands,
+            &art,
+            root,
+            look.0,
+            look.1,
+            art::team_colour(1),
+            look.2,
+            false,
+        );
     }
     // The build finished (or was cancelled): walk back to the previous work.
     for mut w in &mut workers {
@@ -143,35 +170,61 @@ fn sync_workers(
     }
 }
 
+/// The clip to show for what the worker is doing: walking towards or away from the viewer (mirrored for the
+/// left), or hammering at the site.
+fn look_for(art: &Art, w: &Worker, to: Vec2) -> (&'static str, &'static str, bool) {
+    if w.phase == Phase::Working && art.has_worker("building", "front") {
+        return ("building", "front", false);
+    }
+    let facing = if to.y > 0.0 && art.has_worker("walk", "back") {
+        "back"
+    } else {
+        "front"
+    };
+    let action = if art.has_worker("walk", facing) {
+        "walk"
+    } else {
+        "idle"
+    };
+    (
+        action,
+        if art.has_worker(action, facing) {
+            facing
+        } else {
+            "front"
+        },
+        to.x < 0.0,
+    )
+}
+
 fn move_workers(
     mut commands: Commands,
+    art: Option<Res<Art>>,
     time: Res<Time>,
-    mut workers: Query<(Entity, &mut Worker, &mut Transform, &mut Sprite)>,
+    mut workers: Query<(Entity, &mut Worker, &mut Transform, Option<&Children>)>,
+    visuals: Query<Entity, With<art::WorkerVisual>>,
 ) {
+    let Some(art) = art else {
+        return;
+    };
     let dt = time.delta_secs();
-    for (entity, mut w, mut transform, mut sprite) in &mut workers {
+    for (entity, mut w, mut transform, children) in &mut workers {
         w.clock += dt;
         let target = match w.phase {
             Phase::ToSite | Phase::Working => w.site,
             Phase::Returning => w.home,
         };
-        let mut bob = Vec2::ZERO;
-        let mut squash = 1.0;
+        let mut to = target - w.pos;
         if w.phase == Phase::Working {
-            // Hammering: a quick dip on each blow, with dust beside the building.
-            let t = (w.clock % BLOW_SECS) / BLOW_SECS;
-            let hit = (1.0 - (t * 6.0).min(1.0)).max(0.0);
-            bob.y = -1.2 * hit;
-            squash = 1.0 - 0.08 * hit;
-            if t < dt / BLOW_SECS + 0.0001 {
+            // Hammering: dust beside the building on each blow.
+            if (w.clock % BLOW_SECS) < dt {
                 spawn_dust(
                     &mut commands,
                     w.site + Vec2::new(-HEX_SIZE * 0.5, HEX_SIZE * 0.3),
                 );
             }
-            commands.entity(entity).try_remove::<Paused>();
+            to = Vec2::ZERO;
         } else {
-            let to = target - w.pos;
             let step = SPEED * dt;
             if to.length() <= step.max(ARRIVE) {
                 w.pos = target;
@@ -188,13 +241,101 @@ fn move_workers(
                 }
             } else {
                 w.pos += to.normalize() * step;
-                sprite.flip_x = to.x < 0.0;
             }
-            commands.entity(entity).try_remove::<Paused>();
         }
-        transform.translation = Vec3::new(w.pos.x + bob.x, w.pos.y + bob.y, art::depth(w.pos.y));
-        transform.scale = Vec3::new(1.0, squash, 1.0);
+        transform.translation = Vec3::new(w.pos.x, w.pos.y, art::depth(w.pos.y));
+        // Swap the look when the action or the heading changes.
+        let want = look_for(&art, &w, to);
+        if want != w.look {
+            for child in children.into_iter().flat_map(|c| c.iter()) {
+                if visuals.contains(child) {
+                    commands.entity(child).try_despawn();
+                }
+            }
+            art::attach_worker(
+                &mut commands,
+                &art,
+                entity,
+                want.0,
+                want.1,
+                art::team_colour(1),
+                want.2,
+                true,
+            );
+            w.look = want;
+        }
     }
+}
+
+/// When a prop is harvested, show a worker gathering it for a couple of seconds.
+fn harvest_effects(
+    mut commands: Commands,
+    art: Option<Res<Art>>,
+    session: Res<Session>,
+    world: Res<crate::world::WorldMap>,
+    time: Res<Time>,
+    mut gatherers: Query<(Entity, &mut Gatherer)>,
+    mut seen: Local<u64>,
+) {
+    let Some(art) = art else {
+        return;
+    };
+    for (entity, mut g) in &mut gatherers {
+        g.left -= time.delta_secs();
+        if g.left <= 0.0 {
+            commands.entity(entity).try_despawn();
+        }
+    }
+    if *seen == session.state.harvest_seq {
+        return;
+    }
+    *seen = session.state.harvest_seq;
+    let Some((q, r, index)) = session.state.last_harvest else {
+        return;
+    };
+    let coord = tol_model::AxialCoord::new(q, r);
+    let Some(prop) = tol_core::props::tile_props(&world.config, coord)
+        .into_iter()
+        .find(|p| p.index == index)
+    else {
+        return;
+    };
+    use tol_core::props::PropClass;
+    let action = match prop.def.class {
+        PropClass::Tree => "woodcutting",
+        PropClass::Bush | PropClass::Crop => "food",
+        PropClass::Rock | PropClass::Ore => "mining",
+        PropClass::Decor => return,
+    };
+    if !art.has_worker(action, "front") {
+        return;
+    }
+    // stand just in front of where the prop was
+    let at = tile_pos((q, r))
+        + Vec2::new(prop.dx, prop.dy * art::GROUND_Y) * HEX_SIZE
+        + Vec2::new(0.0, -6.0);
+    let root = commands
+        .spawn((
+            Transform::from_xyz(at.x, at.y, art::depth(at.y)),
+            Visibility::default(),
+            Gatherer {
+                left: std::env::var("TOL_GATHER_SECS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(2.8),
+            },
+        ))
+        .id();
+    art::attach_worker(
+        &mut commands,
+        &art,
+        root,
+        action,
+        "front",
+        art::team_colour(1),
+        false,
+        false,
+    );
 }
 
 fn spawn_dust(commands: &mut Commands, at: Vec2) {

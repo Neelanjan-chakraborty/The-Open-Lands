@@ -705,6 +705,7 @@ impl WorldService {
             FROM settlements s
             JOIN world_tiles t ON t.id = s.tile_id
             WHERE s.world_id = $1
+            ORDER BY s.founded_at, s.id
             "#,
         )
         .bind(self.world.id)
@@ -716,35 +717,49 @@ impl WorldService {
             .collect::<Vec<_>>();
 
         let max_radius = config.width.max(config.height).min(256);
-        for coord in hex::spiral(AxialCoord::new(0, 0), max_radius) {
-            let roomy = hex::spiral(coord, rules::STARTING_TERRITORY_RADIUS)
-                .into_iter()
-                .all(|tile_coord| {
-                    worldgen::generate_tile(&config, tile_coord)
-                        .is_some_and(|tile| tile.terrain.is_claimable())
-                });
-            if !roomy {
-                continue;
-            }
-            let nearest = existing
-                .iter()
-                .map(|other| hex::distance(coord, *other))
-                .min();
-            if nearest.is_some_and(|distance| distance < rules::MIN_SETTLEMENT_SPACING) {
-                continue;
-            }
-            let (taken,): (bool,) = sqlx::query_as(
-                "SELECT EXISTS (SELECT 1 FROM world_tiles WHERE world_id = $1 \
-                 AND owner_player_id IS NOT NULL \
-                 AND q BETWEEN $2 - 1 AND $2 + 1 AND r BETWEEN $3 - 1 AND $3 + 1)",
-            )
-            .bind(self.world.id)
-            .bind(coord.q)
-            .bind(coord.r)
-            .fetch_one(&self.pool)
-            .await?;
-            if !taken {
-                return Ok(coord);
+        // First choice: open, level, settleable land near the middle of the map (a broad meadow with room around
+        // the capital). If the world has none, fall back to the first roomy land from the corner.
+        // New players settle beside the latest one, so the world grows as one connected realm (the first player
+        // starts near the middle of the map).
+        let hub = existing
+            .last()
+            .copied()
+            .unwrap_or_else(|| hex::from_offset(config.width / 2, config.height / 2));
+        let passes = [
+            (hub, (config.width.min(config.height) / 2 - 8).max(8), true),
+            (AxialCoord::new(0, 0), max_radius, false),
+        ];
+        for (origin, radius, need_meadow) in passes {
+            for coord in hex::spiral(origin, radius) {
+                let roomy = hex::spiral(coord, rules::STARTING_TERRITORY_RADIUS)
+                    .into_iter()
+                    .all(|tile_coord| {
+                        worldgen::generate_tile(&config, tile_coord)
+                            .is_some_and(|tile| tile.terrain.is_claimable())
+                    });
+                if !roomy || (need_meadow && !settleable(&config, coord)) {
+                    continue;
+                }
+                let nearest = existing
+                    .iter()
+                    .map(|other| hex::distance(coord, *other))
+                    .min();
+                if nearest.is_some_and(|distance| distance < rules::MIN_SETTLEMENT_SPACING) {
+                    continue;
+                }
+                let (taken,): (bool,) = sqlx::query_as(
+                    "SELECT EXISTS (SELECT 1 FROM world_tiles WHERE world_id = $1 \
+                     AND owner_player_id IS NOT NULL \
+                     AND q BETWEEN $2 - 1 AND $2 + 1 AND r BETWEEN $3 - 1 AND $3 + 1)",
+                )
+                .bind(self.world.id)
+                .bind(coord.q)
+                .bind(coord.r)
+                .fetch_one(&self.pool)
+                .await?;
+                if !taken {
+                    return Ok(coord);
+                }
             }
         }
 
@@ -938,4 +953,24 @@ impl TileRow {
             protected_until: self.protected_until,
         })
     }
+}
+
+/// Is this a good place to found a capital: three rings of mostly open, dry land (plains, farmland, shore
+/// meadow, no water or mountain), clear of props so there is room to build?
+fn settleable(config: &tol_config::WorldConfig, coord: AxialCoord) -> bool {
+    use tol_model::TerrainType::{CoastalLand, FertileLand, Plains};
+    let disc = hex::spiral(coord, 3);
+    let open = disc
+        .iter()
+        .filter(|c| {
+            worldgen::generate_tile(config, **c)
+                .is_some_and(|g| matches!(g.terrain, Plains | FertileLand | CoastalLand))
+        })
+        .count();
+    open * 100 >= disc.len() * 70
+        && disc
+            .iter()
+            .filter(|c| tol_core::props::tile_props(config, **c).len() > 1)
+            .count()
+            <= 6
 }

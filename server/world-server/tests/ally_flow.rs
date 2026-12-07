@@ -2,6 +2,7 @@
 //! Skipped unless `DATABASE_URL` is set.
 
 mod common;
+use common::RecruitTrained;
 
 use common::{Harness, Player, harness};
 use tol_config::ResourceCost;
@@ -56,7 +57,7 @@ async fn shared_vision_is_opt_in_leveled_and_ends_with_the_alliance() {
 
     h.set_amounts(b.id, 800, 800, 800, 800).await;
     h.service
-        .recruit(b.id, Some("Scouts".into()), Troops::new(3, 0, 0))
+        .recruit_trained(b.id, Some("Scouts".into()), Troops::new(3, 0, 0))
         .await
         .unwrap();
     let spot = free_tile_near(&h, &b, c.center).await;

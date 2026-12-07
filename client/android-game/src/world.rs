@@ -125,6 +125,7 @@ pub(crate) fn tile_spec(config: &WorldConfig, coord: AxialCoord) -> Option<TileS
         r: coord.r,
         terrain: generated.terrain,
         centre: tile_pos((coord.q, coord.r)),
+        props: tol_core::props::tile_props(config, coord),
         neighbours,
     })
 }

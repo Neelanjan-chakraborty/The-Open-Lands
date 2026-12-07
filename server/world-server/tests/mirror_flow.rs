@@ -10,6 +10,7 @@
 //!   cargo test -p tol-world --test mirror_flow -- --nocapture
 
 mod common;
+use common::RecruitTrained;
 
 use std::{
     net::TcpListener,
@@ -173,7 +174,7 @@ async fn the_mirror_follows_postgres_and_recovers_from_every_failure() {
         .id;
     let recruit = h
         .service
-        .recruit(a.id, Some("Watch".into()), tol_model::Troops::new(3, 0, 0))
+        .recruit_trained(a.id, Some("Watch".into()), tol_model::Troops::new(3, 0, 0))
         .await
         .unwrap();
 
@@ -366,7 +367,7 @@ async fn the_mirror_follows_postgres_and_recovers_from_every_failure() {
     h.service.economy_snapshot(a.id).await.unwrap();
     h.clock.advance(TimeDelta::seconds(5));
     h.service
-        .recruit(a.id, None, tol_model::Troops::new(1, 0, 0))
+        .recruit_trained(a.id, None, tol_model::Troops::new(1, 0, 0))
         .await
         .unwrap();
     let queued = pending(&h).await;
@@ -426,7 +427,7 @@ async fn the_mirror_follows_postgres_and_recovers_from_every_failure() {
     docker(&["stop"], &env.container);
     h.clock.advance(TimeDelta::seconds(5));
     h.service
-        .recruit(a.id, None, tol_model::Troops::new(2, 0, 0))
+        .recruit_trained(a.id, None, tol_model::Troops::new(2, 0, 0))
         .await
         .unwrap();
     h.service

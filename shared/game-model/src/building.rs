@@ -17,10 +17,16 @@ pub enum BuildingKind {
     Storehouse,
     /// Frontier-only resource extractor with upkeep and a defensive effect.
     Outpost,
+    /// Trains spearmen.
+    Barracks,
+    /// Trains archers.
+    ArcheryRange,
+    /// Trains cavalry.
+    Stable,
 }
 
 impl BuildingKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 10] = [
         Self::Farm,
         Self::Lumberyard,
         Self::Quarry,
@@ -28,6 +34,9 @@ impl BuildingKind {
         Self::House,
         Self::Storehouse,
         Self::Outpost,
+        Self::Barracks,
+        Self::ArcheryRange,
+        Self::Stable,
     ];
 
     #[must_use]
@@ -40,6 +49,9 @@ impl BuildingKind {
             Self::House => 4,
             Self::Storehouse => 5,
             Self::Outpost => 6,
+            Self::Barracks => 7,
+            Self::ArcheryRange => 8,
+            Self::Stable => 9,
         }
     }
 
@@ -53,6 +65,21 @@ impl BuildingKind {
             4 => Some(Self::House),
             5 => Some(Self::Storehouse),
             6 => Some(Self::Outpost),
+            7 => Some(Self::Barracks),
+            8 => Some(Self::ArcheryRange),
+            9 => Some(Self::Stable),
+            _ => None,
+        }
+    }
+
+    /// The unit this building trains, if it is a training building.
+    #[must_use]
+    pub const fn trains(self) -> Option<crate::military::UnitKind> {
+        use crate::military::UnitKind;
+        match self {
+            Self::Barracks => Some(UnitKind::Spearman),
+            Self::ArcheryRange => Some(UnitKind::Archer),
+            Self::Stable => Some(UnitKind::Cavalry),
             _ => None,
         }
     }
@@ -67,6 +94,9 @@ impl BuildingKind {
             Self::House => "house",
             Self::Storehouse => "storehouse",
             Self::Outpost => "outpost",
+            Self::Barracks => "barracks",
+            Self::ArcheryRange => "archery_range",
+            Self::Stable => "stable",
         }
     }
 }

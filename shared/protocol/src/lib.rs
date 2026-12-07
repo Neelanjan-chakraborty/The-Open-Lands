@@ -7,6 +7,7 @@ pub mod auth;
 pub mod completion;
 pub mod economy;
 pub mod error;
+pub mod harvest;
 pub mod military;
 pub mod player;
 pub mod social;

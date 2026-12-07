@@ -112,11 +112,17 @@ mod tests {
 
     #[test]
     fn adjacent_land_is_one_step() {
-        let start = land_near_origin();
-        let next = hex::neighbors(start)
+        // some land tile with a plain (cost 100) neighbour
+        let (start, next) = hex::spiral(AxialCoord::new(40, 40), 30)
             .into_iter()
-            .find(|coord| tile_cost(&world(), *coord) == Some(100))
-            .expect("plain neighbour");
+            .filter(|c| tile_cost(&world(), *c).is_some())
+            .find_map(|c| {
+                hex::neighbors(c)
+                    .into_iter()
+                    .find(|n| tile_cost(&world(), *n) == Some(100))
+                    .map(|n| (c, n))
+            })
+            .expect("land beside a plain tile");
         let path = find_path(&world(), start, next, 12, 600, 100).unwrap();
         assert_eq!(path.tiles, vec![next]);
         assert_eq!(path.seconds, 600);

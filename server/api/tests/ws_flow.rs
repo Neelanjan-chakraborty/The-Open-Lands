@@ -27,6 +27,54 @@ struct Player {
     center: tol_model::AxialCoord,
 }
 
+/// Troops are trained in buildings, so tests that recruit first get one of each training building (finished,
+/// inserted directly on free land the player owns, so no build time is spent).
+trait RecruitTrained {
+    async fn recruit_trained(
+        &self,
+        player: PlayerId,
+        name: Option<String>,
+        troops: Troops,
+    ) -> Result<tol_world::RecruitOutcome, tol_world::MilitaryError>;
+}
+
+impl RecruitTrained for WorldService {
+    async fn recruit_trained(
+        &self,
+        player: PlayerId,
+        name: Option<String>,
+        troops: Troops,
+    ) -> Result<tol_world::RecruitOutcome, tol_world::MilitaryError> {
+        for kind in [
+            tol_model::BuildingKind::Barracks,
+            tol_model::BuildingKind::ArcheryRange,
+            tol_model::BuildingKind::Stable,
+        ] {
+            sqlx::query(
+                "INSERT INTO buildings (id, world_id, player_id, settlement_id, tile_id, kind) \
+                 SELECT $1, $2, $3, s.id, \
+                        (SELECT t.id FROM world_tiles t \
+                         WHERE t.world_id = $2 AND t.owner_player_id = $3 AND t.id <> s.tile_id \
+                           AND NOT EXISTS (SELECT 1 FROM buildings b WHERE b.tile_id = t.id) \
+                           AND NOT EXISTS (SELECT 1 FROM construction_queue c \
+                                           WHERE c.tile_id = t.id AND c.status = 'pending') \
+                         ORDER BY t.q DESC, t.r DESC LIMIT 1), $4 \
+                 FROM settlements s \
+                 WHERE s.player_id = $3 \
+                   AND NOT EXISTS (SELECT 1 FROM buildings b WHERE b.player_id = $3 AND b.kind = $4)",
+            )
+            .bind(Uuid::now_v7())
+            .bind(self.record().id)
+            .bind(player.as_uuid())
+            .bind(kind.code())
+            .execute(self.pool())
+            .await
+            .unwrap();
+        }
+        self.recruit(player, name, troops).await
+    }
+}
+
 async fn add_player(pool: &sqlx::PgPool, service: &WorldService, clock: &ManualClock) -> Player {
     let user = Uuid::now_v7();
     let id = PlayerId::new();
@@ -195,11 +243,11 @@ async fn real_clients_play_a_live_battle_over_websockets() {
         .unwrap();
     service.declare_war(attacker.id, defender.id).await.unwrap();
     service
-        .recruit(defender.id, Some("Guard".into()), Troops::new(8, 0, 0))
+        .recruit_trained(defender.id, Some("Guard".into()), Troops::new(8, 0, 0))
         .await
         .unwrap();
     let marching = service
-        .recruit(attacker.id, None, Troops::new(0, 0, 6))
+        .recruit_trained(attacker.id, None, Troops::new(0, 0, 6))
         .await
         .unwrap()
         .army;
@@ -383,11 +431,11 @@ async fn many_clients_stay_in_sync_through_a_reconnect_storm() {
             .unwrap();
         service.declare_war(attacker.id, defender.id).await.unwrap();
         service
-            .recruit(defender.id, Some("Guard".into()), Troops::new(8, 0, 0))
+            .recruit_trained(defender.id, Some("Guard".into()), Troops::new(8, 0, 0))
             .await
             .unwrap();
         let army = service
-            .recruit(attacker.id, None, Troops::new(0, 0, 6))
+            .recruit_trained(attacker.id, None, Troops::new(0, 0, 6))
             .await
             .unwrap()
             .army;

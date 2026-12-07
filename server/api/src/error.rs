@@ -195,6 +195,9 @@ fn economy_status(error: &tol_world::EconomyError) -> (StatusCode, &'static str)
         EconomyError::TileOccupied => (StatusCode::CONFLICT, "TILE_OCCUPIED"),
         EconomyError::Obstructed => (StatusCode::UNPROCESSABLE_ENTITY, "TILE_OBSTRUCTED"),
         EconomyError::TooClose => (StatusCode::CONFLICT, "TOO_CLOSE"),
+        EconomyError::NotHarvestable => (StatusCode::UNPROCESSABLE_ENTITY, "NOT_HARVESTABLE"),
+        EconomyError::Depleted => (StatusCode::CONFLICT, "PROP_DEPLETED"),
+        EconomyError::StorageFull => (StatusCode::CONFLICT, "STORAGE_FULL"),
         EconomyError::BuildingNotFound => (StatusCode::NOT_FOUND, "BUILDING_NOT_FOUND"),
         EconomyError::OutpostNeedsFrontier => {
             (StatusCode::UNPROCESSABLE_ENTITY, "OUTPOST_NEEDS_FRONTIER")
@@ -359,6 +362,7 @@ fn military_status(error: &tol_world::MilitaryError) -> (StatusCode, &'static st
         MilitaryError::ArmyNotReady => (StatusCode::CONFLICT, "ARMY_NOT_READY"),
         MilitaryError::ArmyNotAtSettlement => (StatusCode::CONFLICT, "ARMY_NOT_AT_SETTLEMENT"),
         MilitaryError::SupplyExceeded => (StatusCode::CONFLICT, "SUPPLY_EXCEEDED"),
+        MilitaryError::NeedsTrainingBuilding => (StatusCode::CONFLICT, "NEEDS_TRAINING_BUILDING"),
         MilitaryError::Protected => (StatusCode::CONFLICT, "TERRITORY_PROTECTED"),
         MilitaryError::InvalidTroops => (StatusCode::UNPROCESSABLE_ENTITY, "INVALID_TROOPS"),
         MilitaryError::InvalidDestination => {

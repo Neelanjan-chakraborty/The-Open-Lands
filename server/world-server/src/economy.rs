@@ -255,7 +255,7 @@ impl WorldService {
             .pending_items(&mut settled.transaction, player_id)
             .await?;
         let economy = self.economy();
-        economy::check_queue(pending.len(), economy.max_queue_items)?;
+        economy::check_queue(pending.len(), economy.builders(settled.level))?;
 
         let tile: Option<BuildTile> = sqlx::query_as(
             r#"
@@ -515,7 +515,7 @@ impl WorldService {
         {
             return Err(EconomyError::AlreadyQueued);
         }
-        economy::check_queue(pending.len(), economy.max_queue_items)?;
+        economy::check_queue(pending.len(), economy.builders(settled.level))?;
 
         let target = building.level + 1;
         let current_def = economy.building_level(building.kind, building.level);
@@ -606,7 +606,7 @@ impl WorldService {
         {
             return Err(EconomyError::AlreadyQueued);
         }
-        economy::check_queue(pending.len(), economy.max_queue_items)?;
+        economy::check_queue(pending.len(), economy.builders(settled.level))?;
 
         let target = settled.level + 1;
         let def = economy

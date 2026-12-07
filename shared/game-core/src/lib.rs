@@ -10,10 +10,12 @@ pub mod hex;
 pub mod pathfinding;
 pub mod placement;
 pub mod policy;
+pub mod props;
 pub mod province;
 pub mod realtime;
 pub mod rules;
 pub mod territory;
+pub mod traffic;
 pub mod visual;
 pub mod worldgen;
 

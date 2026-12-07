@@ -132,3 +132,52 @@ Baking the blended ground is the expensive part of drawing the map (several ms p
 - Dev: `TOL_PAN_TEST=1` scrolls the camera away and back; screenshot runs (`TOL_SCREENSHOT`) ignore input; avoid `adb shell monkey` when measuring (it injects a random touch that pans the camera).
 
 Sources used for the approach: texture-splatting and mobile terrain notes (InnoGames splatmap blog, PlayCanvas / Babylon.js forums on atlases and mobile texture limits), Unity's Shader Graph terrain performance page (hex blending about 4x the baseline cost, texture fetches dominate), the JCGT paper on histogram-preserving hex tiling, bevy_ecs_tilemap / bevy_entitiles (one mesh per chunk), and itch.io devlogs on fog-of-war as a low-resolution image scaled up.
+
+## Roads
+
+Roads are visual only and tile-based (`client/android-game/src/roads.rs`). Each finished building has a door tile on its
+front; door tiles are joined into one network (minimum spanning tree over real hex routes that go around buildings,
+avoid the tiles behind them, and cross water at a high cost). A road tile is a hub plus one arm per connected
+neighbour, so every junction auto-tiles from two small images per biome.
+
+The pieces come from `tools/art/build_roads.py`: five seamless surface textures made with Magnific (`art-src/roads/raw`:
+dirt, desert, swamp, snow, ford) are cut into a hub disc and a half-tile arm with noisy, feathered edges so they blend
+into the terrain, into `client/android-game/assets/roads/` (about 24 KB). Biome by terrain: plains, forest, hills and
+farmland use dirt; desert and beach use desert; swamp uses swamp; mountains use the snow trail (there is no snow terrain
+yet); rivers and lakes use the ford, a wider sandbar with ferns that reads as shallow land.
+
+## Town hall (level -1)
+
+The town hall stands on every capital: a primitive community hall (stone footing, mud walls in a timber frame, a deep
+golden thatch roof, a covered porch on two posts) with the settlement's identity: a carved sun-over-horizon plaque on the
+porch roof, a large flag on a pole, a smaller hanging banner and a carved emblem on a corner post. Source:
+`art-src/blender/tol_townhall.py` (built in Blender through the MCP with the house kit) and the saved project
+`art-src/blender/townhall/TOL_Townhall_Level_Minus_1.blend` (collections Townhall_Foundation / Structure / Roof /
+Details / Flag / Branding / Environment / Cameras / Lighting; cameras CAM_Gameplay_Iso, CAM_Front_ThreeQuarter,
+CAM_TopDown; presentation renders `render_*.png` beside it). About 10k triangles, 21 materials, 41 objects.
+
+The flag cloth, its border/emblem and the banner are separate objects and materials, so a culture can replace them.
+In the game the flag border, banner and trim take the player's colour (the `team` layer) and the banner has the blank
+logo slot. `tools/art/pack_townhall.py` packs the renders (`th_*.png`) into `townhall_{base,team,logo,mask}.webp` and
+`townhall.json`; the client draws it at 1.8x a normal building (`art::spawn_townhall`). It has one state; the fire /
+broken / burnt states of the other buildings are not made for it. No `.glb` is exported: the game's pipeline packs
+atlases, it does not load glTF.
+
+## Worker actions and the recolourable costume
+
+The worker has a costume built for player colour and branding: a flat cyan tabard, sash and headband (the player-colour
+parts) and a blank white round patch on the chest (the logo slot). Clips (`assets/anim/worker_<action>_<front|back>*.webp`,
+listed in `worker_actions.json`): idle, building (mallet and plank), food (picking into a basket), woodcutting (axe),
+mining (pickaxe), fighting (shovel as a club), hunting (spear thrust), and walk in both facings (shovel on the shoulder).
+Each is three strips: the base with the cyan turned neutral grey, a player-colour layer (grey shading, alpha where it
+was cyan) and a logo layer (white, alpha where the patch was). The client tints the colour layer with the player's colour
+(`art::attach_worker`) and draws the logo layer plain white; a culture's emblem would replace the logo layer.
+
+Made with Magnific: one start frame with the costume (nano-banana, reference = the old worker sprite) and six more start
+frames from it (one per action), then one 5 s Kling 2.5 video per action (rooted to the spot, loops back to the start
+pose), about 1,500 credits in all. `tools/art/build_worker_actions.py` keys the magenta, finds each action's period
+from the whole silhouette, picks the cleanest loop, splits the costume into the three layers by colour, and scales
+every action by one factor (from the idle figure) so the worker keeps its size. In the game: construction workers walk
+(new costume, walking towards or away from the viewer, mirrored for the left) and then use the building clip at the
+site; harvesting a tree, bush or rock shows a worker doing woodcutting, food or mining beside it for a few seconds.
+Idle, fighting and hunting are made but nothing plays them yet.

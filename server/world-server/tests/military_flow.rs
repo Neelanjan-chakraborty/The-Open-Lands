@@ -1,6 +1,10 @@
 //! Live PostgreSQL verification of armies, movement, and combat.
 //! Skipped unless `DATABASE_URL` is set. Time is driven by a `ManualClock`.
 
+#[path = "common/mod.rs"]
+mod common;
+use common::RecruitTrained;
+
 use std::sync::Arc;
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -206,7 +210,11 @@ impl Harness {
     ) -> tol_model::Army {
         self.set_amounts(player.id, 1_000, 1_000, 1_000, 1_000)
             .await;
-        let recruited = self.service.recruit(player.id, None, troops).await.unwrap();
+        let recruited = self
+            .service
+            .recruit_trained(player.id, None, troops)
+            .await
+            .unwrap();
         self.clock.advance(TimeDelta::seconds(11));
         self.service
             .move_army(player.id, recruited.army.id, target)
@@ -238,6 +246,57 @@ impl Harness {
 }
 
 #[tokio::test]
+async fn troops_are_trained_only_in_their_buildings() {
+    let Some(h) = harness().await else {
+        return;
+    };
+    let a = h.open_player().await;
+    h.set_amounts(a.id, 1_000, 1_000, 1_000, 1_000).await;
+    // the Town Hall trains builders, never troops
+    for troops in [
+        Troops::new(1, 0, 0),
+        Troops::new(0, 1, 0),
+        Troops::new(0, 0, 1),
+    ] {
+        assert!(matches!(
+            h.service.recruit(a.id, None, troops).await,
+            Err(MilitaryError::NeedsTrainingBuilding)
+        ));
+    }
+    // a barracks (finished) trains spearmen and nothing else
+    h.service
+        .recruit_trained(a.id, None, Troops::new(1, 0, 0))
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM buildings WHERE player_id = $1 AND kind <> $2")
+        .bind(a.id.as_uuid())
+        .bind(tol_model::BuildingKind::Barracks.code())
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    assert!(
+        h.service
+            .recruit(a.id, None, Troops::new(1, 0, 0))
+            .await
+            .is_ok()
+    );
+    assert!(matches!(
+        h.service.recruit(a.id, None, Troops::new(0, 1, 0)).await,
+        Err(MilitaryError::NeedsTrainingBuilding)
+    ));
+    // a damaged barracks cannot train
+    sqlx::query("UPDATE buildings SET condition = 'damaged' WHERE player_id = $1")
+        .bind(a.id.as_uuid())
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        h.service.recruit(a.id, None, Troops::new(1, 0, 0)).await,
+        Err(MilitaryError::NeedsTrainingBuilding)
+    ));
+}
+
+#[tokio::test]
 async fn recruitment_costs_supply_and_upkeep() {
     let Some(h) = harness().await else {
         eprintln!("DATABASE_URL not set; skipping");
@@ -248,7 +307,7 @@ async fn recruitment_costs_supply_and_upkeep() {
 
     let recruited = h
         .service
-        .recruit(a.id, Some("Vanguard".into()), Troops::new(5, 0, 0))
+        .recruit_trained(a.id, Some("Vanguard".into()), Troops::new(5, 0, 0))
         .await
         .unwrap();
     assert_eq!(recruited.army.name, "Vanguard");
@@ -277,18 +336,22 @@ async fn recruitment_costs_supply_and_upkeep() {
         Troops::new(101, 0, 0),
     ] {
         assert!(matches!(
-            h.service.recruit(a.id, None, bad).await,
+            h.service.recruit_trained(a.id, None, bad).await,
             Err(MilitaryError::InvalidTroops)
         ));
     }
     assert!(matches!(
-        h.service.recruit(a.id, None, Troops::new(16, 0, 0)).await,
+        h.service
+            .recruit_trained(a.id, None, Troops::new(16, 0, 0))
+            .await,
         Err(MilitaryError::SupplyExceeded)
     ));
 
     h.set_amounts(a.id, 500, 500, 500, 0).await;
     assert!(matches!(
-        h.service.recruit(a.id, None, Troops::new(1, 0, 0)).await,
+        h.service
+            .recruit_trained(a.id, None, Troops::new(1, 0, 0))
+            .await,
         Err(MilitaryError::Economy(EconomyError::Rejected(
             EconomyRejection::InsufficientResources
         )))
@@ -321,7 +384,7 @@ async fn orders_are_validated_server_side() {
     h.set_amounts(a.id, 1_000, 1_000, 1_000, 1_000).await;
     let army = h
         .service
-        .recruit(a.id, None, Troops::new(3, 0, 0))
+        .recruit_trained(a.id, None, Troops::new(3, 0, 0))
         .await
         .unwrap()
         .army;
@@ -483,7 +546,7 @@ async fn defended_settlement_repels_a_weak_attack() {
     h.set_amounts(b.id, 1_000, 1_000, 1_000, 1_000).await;
     let guard = h
         .service
-        .recruit(b.id, Some("Guard".into()), Troops::new(8, 0, 0))
+        .recruit_trained(b.id, Some("Guard".into()), Troops::new(8, 0, 0))
         .await
         .unwrap()
         .army;
@@ -637,7 +700,7 @@ async fn starving_armies_desert_until_the_food_bill_is_paid() {
     let a = h.open_player().await;
     h.set_amounts(a.id, 1_000, 1_000, 1_000, 1_000).await;
     h.service
-        .recruit(a.id, None, Troops::new(0, 0, 10))
+        .recruit_trained(a.id, None, Troops::new(0, 0, 10))
         .await
         .unwrap();
     h.set_amounts(a.id, 0, 1_000, 1_000, 1_000).await;

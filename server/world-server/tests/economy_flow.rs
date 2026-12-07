@@ -492,3 +492,61 @@ async fn demolish_refunds_and_allows_storage_overflow() {
         "overflow does not grow while above capacity"
     );
 }
+
+/// A tile near `centre` with a harvestable prop: (tile, prop index, what it yields).
+fn harvestable_near(centre: AxialCoord) -> (AxialCoord, u8, tol_core::props::Yield) {
+    let config = WorldConfig::default();
+    hex::spiral(centre, 6)
+        .into_iter()
+        .filter(|c| tol_core::worldgen::contains(&config, *c))
+        .find_map(|c| {
+            tol_core::props::tile_props(&config, c)
+                .into_iter()
+                .find_map(|p| tol_core::props::yield_of(p.def.class).map(|y| (c, p.index, y)))
+        })
+        .expect("a harvestable prop nearby")
+}
+
+#[tokio::test]
+async fn props_are_harvested_once_and_grow_back() {
+    let Some(h) = harness(EconomyConfig::default()).await else {
+        return;
+    };
+    let (tile, index, reward) = harvestable_near(h.center);
+    // clear storage room for whatever the prop gives
+    h.set_amounts(0, 0, 0, 0).await;
+    let first = h.service.harvest(h.player, tile, index).await.unwrap();
+    let got = match reward.resource {
+        ResourceKind::Food => first.gained.food,
+        ResourceKind::Wood => first.gained.wood,
+        ResourceKind::Stone => first.gained.stone,
+        ResourceKind::Gold => first.gained.gold,
+    };
+    assert_eq!(got, reward.amount);
+    assert_eq!(h.events("prop.harvested").await, 1);
+
+    let again = h.service.harvest(h.player, tile, index).await;
+    assert!(matches!(again, Err(EconomyError::Depleted)), "{again:?}");
+    let gone = h.service.depleted_props(tile, 3).await.unwrap();
+    assert!(
+        gone.iter()
+            .any(|d| (d.q, d.r, d.index) == (tile.q, tile.r, index))
+    );
+
+    h.warp(reward.regrow_seconds as f64 + 1.0).await;
+    assert!(
+        h.service.harvest(h.player, tile, index).await.is_ok(),
+        "it grew back"
+    );
+
+    // land that is not yours cannot be harvested
+    let (far, far_index, _) = harvestable_near(AxialCoord::new(h.center.q + 20, h.center.r));
+    let denied = h.service.harvest(h.player, far, far_index).await;
+    assert!(
+        matches!(
+            denied,
+            Err(EconomyError::TileNotOwned | EconomyError::InvalidLocation)
+        ),
+        "{denied:?}"
+    );
+}

@@ -2,6 +2,7 @@
 //! recovery, history, and integrity. Skipped unless `DATABASE_URL` is set.
 
 mod common;
+use common::RecruitTrained;
 
 use std::{collections::HashSet, sync::Mutex};
 
@@ -243,7 +244,11 @@ async fn a_province_is_captured_after_occupation_with_its_buildings_and_history(
         return;
     };
     let a = h.open_player().await;
-    let b = h.open_player().await;
+    // the defender must live in another province than the attacker, so the province holds only its claims
+    let mut b = h.open_player().await;
+    while province::province_of(b.center) == province::province_of(a.center) {
+        b = h.open_player().await;
+    }
     let tiles = h.claim_in_one_province(&b, a.center, 2).await;
     h.set_amounts(b.id, 1_000, 1_000, 1_000, 1_000).await;
     h.service
@@ -517,7 +522,7 @@ async fn the_occupier_can_be_beaten_and_the_land_is_liberated() {
     h.set_amounts(b.id, 1_000, 1_000, 1_000, 1_000).await;
     let army = h
         .service
-        .recruit(b.id, None, Troops::new(0, 0, 10))
+        .recruit_trained(b.id, None, Troops::new(0, 0, 10))
         .await
         .unwrap()
         .army;
@@ -766,4 +771,35 @@ async fn the_outbox_retries_with_backoff_and_delivers_each_event_once() {
         0,
         "nothing is delivered twice"
     );
+}
+
+/// A route many armies take wears into a path, and the wear fades again when it is left alone.
+#[tokio::test]
+async fn busy_routes_wear_into_desire_paths_that_fade() {
+    let Some(h) = harness().await else {
+        return;
+    };
+    let a = h.open_player().await;
+    let b = h.open_player().await;
+    let target = b.center;
+    h.war(&a, &b).await;
+    // one march leaves no visible path
+    h.arm_and_march(&a, Troops::new(1, 0, 0), target).await;
+    assert!(h.service.traffic(a.center, 12).await.unwrap().is_empty());
+    // a few more make the route show
+    for _ in 0..3 {
+        h.arm_and_march(&a, Troops::new(1, 0, 0), target).await;
+    }
+    let worn = h.service.traffic(a.center, 12).await.unwrap();
+    assert!(
+        !worn.is_empty(),
+        "four marches over the same ground wear a path"
+    );
+    assert!(
+        worn.iter()
+            .all(|(_, _, wear)| *wear >= tol_core::traffic::FAINT)
+    );
+    // left alone, it fades away
+    h.warp_to(h.clock.now() + TimeDelta::days(12));
+    assert!(h.service.traffic(a.center, 12).await.unwrap().is_empty());
 }

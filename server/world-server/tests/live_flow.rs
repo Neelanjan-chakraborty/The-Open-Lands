@@ -2,6 +2,7 @@
 //! The simulation is stepped by hand here; skipped unless `DATABASE_URL` is set.
 
 mod common;
+use common::RecruitTrained;
 
 use common::harness;
 use tol_core::realtime::{self, Action, Order, Side};
@@ -28,7 +29,7 @@ async fn a_watched_clash_is_held_open_commanded_by_humans_and_replayable() {
     let c = h.open_player().await;
     h.set_amounts(b.id, 1_000, 1_000, 1_000, 1_000).await;
     h.service
-        .recruit(b.id, Some("Guard".into()), Troops::new(8, 0, 0))
+        .recruit_trained(b.id, Some("Guard".into()), Troops::new(8, 0, 0))
         .await
         .unwrap();
     h.war(&a, &b).await;
