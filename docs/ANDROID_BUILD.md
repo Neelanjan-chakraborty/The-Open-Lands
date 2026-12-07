@@ -128,3 +128,25 @@ export TOL_LIVE_URL=http://<mac-lan-ip>:3000 TOL_LIVE_DB=tol-mirror-test \
 Without them the app builds and shows "live state off". The manifest requires `INTERNET`.
 
 These values are a development credential compiled into the binary. A release build (`--release`) with `TOL_LIVE_MAC` set **fails** (`client/android-game/build.rs`) unless you also export `TOL_LIVE_ALLOW_DEV=1`; use that only for local device tests, never for a build you distribute. The built `.so` and APK are git-ignored.
+
+## Size (measured Dec 2026, arm64-v8a, debug APK)
+
+| Change | native library | APK |
+| --- | --- | --- |
+| Starting point (no release profile, all Bevy default features) | 188 MB | 203 MB |
+| `[profile.release] strip = "symbols"` | 100 MB | ~110 MB |
+| Bevy `default-features = false` with `2d`, `ui`, `android-game-activity`, `webp` (no 3D, audio, glTF) | 83 MB | 93 MB |
+
+The game art is about 5 MB of that. A debug APK stores the library uncompressed; a release build is compressed (roughly a third). Further levers if needed: `lto = "thin"`, `opt-level = "s"`, `panic = "abort"`, trimming more Bevy features; each costs build time or speed, so measure frame time on the phone before taking them. Not yet measured on a device since the new renderer (streaming tiles, baking, fades, building layers).
+
+## Speed on a device (Samsung SM-M146B, Mali-G68, 1080x2400, 60 Hz), measured Dec 2026
+
+Method: install the debug APK, launch, wait 30 s, read `dumpsys SurfaceFlinger --latency '<SurfaceView layer>'` (about 126 frames) and `/sys/kernel/gpu/gpu_busy`. Scene: the offline showcase on streamed terrain, zoom 1.
+
+| Build | frame time | fps | GPU busy |
+| --- | --- | --- | --- |
+| New renderer (streamed tiles, baked ground, fades, building layers) | p50 50 ms, p99 66 ms | ~19 | 98% |
+| + streamer skips unchanged frames, margin 3 to 2 hexes | p50 50 ms, p99 83 ms | ~17 | 98% |
+| + `Msaa::Off` on the 2D camera | p50 33 ms, p99 66 ms | ~30 | 98% |
+
+The game is GPU-bound (CPU threads about 20% each), so the CPU-side streamer change did not help (kept: it is still free work saved). Memory: about 656 MB PSS, of which about 360 MB graphics. Next levers if 60 fps is wanted: less overdraw (drop shadow quads for small plants and rocks, draw the baked ground opaque), render at a lower resolution than the 1080x2400 panel, smaller texture atlases (graphics memory), and fewer per-tile baked textures (one draw call each).

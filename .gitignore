@@ -35,3 +35,4 @@ client/android-game/android/app/src/main/jniLibs/**/*.so
 # SpacetimeDB owner token and build output
 .spacetime/
 spacetime/*/target/
+art-src/

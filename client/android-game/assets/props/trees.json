@@ -1,0 +1,104 @@
+{
+ "cell": [
+  175,
+  196
+ ],
+ "sprites": {
+  "oak": {
+   "x": 2,
+   "y": 2,
+   "w": 171,
+   "h": 185,
+   "anchor_x": 85,
+   "anchor_y": 178
+  },
+  "broadleaf": {
+   "x": 177,
+   "y": 2,
+   "w": 141,
+   "h": 152,
+   "anchor_x": 70,
+   "anchor_y": 144
+  },
+  "birch": {
+   "x": 352,
+   "y": 2,
+   "w": 99,
+   "h": 178,
+   "anchor_x": 49,
+   "anchor_y": 171
+  },
+  "willow": {
+   "x": 527,
+   "y": 2,
+   "w": 149,
+   "h": 174,
+   "anchor_x": 74,
+   "anchor_y": 170
+  },
+  "pine": {
+   "x": 2,
+   "y": 198,
+   "w": 112,
+   "h": 192,
+   "anchor_x": 56,
+   "anchor_y": 183
+  },
+  "snow_pine": {
+   "x": 177,
+   "y": 198,
+   "w": 113,
+   "h": 180,
+   "anchor_x": 56,
+   "anchor_y": 173
+  },
+  "maple_autumn": {
+   "x": 352,
+   "y": 198,
+   "w": 157,
+   "h": 172,
+   "anchor_x": 78,
+   "anchor_y": 162
+  },
+  "dead_tree": {
+   "x": 527,
+   "y": 198,
+   "w": 128,
+   "h": 169,
+   "anchor_x": 64,
+   "anchor_y": 167
+  },
+  "palm": {
+   "x": 2,
+   "y": 394,
+   "w": 108,
+   "h": 157,
+   "anchor_x": 54,
+   "anchor_y": 149
+  },
+  "sapling": {
+   "x": 177,
+   "y": 394,
+   "w": 63,
+   "h": 110,
+   "anchor_x": 31,
+   "anchor_y": 103
+  },
+  "cypress": {
+   "x": 352,
+   "y": 394,
+   "w": 57,
+   "h": 167,
+   "anchor_x": 28,
+   "anchor_y": 160
+  },
+  "apple_tree": {
+   "x": 527,
+   "y": 394,
+   "w": 135,
+   "h": 158,
+   "anchor_x": 67,
+   "anchor_y": 149
+  }
+ }
+}

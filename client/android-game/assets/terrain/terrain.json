@@ -1,0 +1,46 @@
+{
+  "beach": {
+    "rotate": true,
+    "variants": 3
+  },
+  "cliff": {
+    "rotate": true,
+    "variants": 3
+  },
+  "desert": {
+    "rotate": true,
+    "variants": 3
+  },
+  "farmland": {
+    "rotate": false,
+    "variants": 1
+  },
+  "forest": {
+    "rotate": true,
+    "variants": 3
+  },
+  "grass": {
+    "rotate": true,
+    "variants": 3
+  },
+  "hills": {
+    "rotate": true,
+    "variants": 3
+  },
+  "mountain": {
+    "rotate": true,
+    "variants": 3
+  },
+  "snow": {
+    "rotate": true,
+    "variants": 3
+  },
+  "swamp": {
+    "rotate": true,
+    "variants": 3
+  },
+  "water": {
+    "rotate": true,
+    "variants": 3
+  }
+}

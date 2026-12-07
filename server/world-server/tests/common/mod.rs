@@ -52,7 +52,9 @@ pub async fn harness_with(territory: TerritoryConfig) -> Option<Harness> {
     )
     .await
     .expect("world");
-    let clock = Arc::new(ManualClock::new(Utc::now() + TimeDelta::hours(25)));
+    // Noon UTC, at least 25h ahead of real time: game-day rules (daily caps) are bucketed by calendar
+    // day, so a test that spans an hour must never straddle midnight whatever time it is run.
+    let clock = Arc::new(ManualClock::new(safe_test_start()));
     let service = WorldService::new(pool.clone(), world, economy)
         .with_clock(clock.clone())
         .with_manual_live();
@@ -350,5 +352,20 @@ impl Harness {
             tiles,
             siege,
         }
+    }
+}
+
+/// Noon UTC on the first day that is at least 25 hours from now.
+pub fn safe_test_start() -> DateTime<Utc> {
+    let earliest = Utc::now() + TimeDelta::hours(25);
+    let noon = earliest
+        .date_naive()
+        .and_hms_opt(12, 0, 0)
+        .expect("valid time")
+        .and_utc();
+    if noon >= earliest {
+        noon
+    } else {
+        noon + TimeDelta::days(1)
     }
 }

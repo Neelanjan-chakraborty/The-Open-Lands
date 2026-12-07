@@ -1,0 +1,104 @@
+{
+ "cell": [
+  196,
+  183
+ ],
+ "sprites": {
+  "bush": {
+   "x": 2,
+   "y": 2,
+   "w": 174,
+   "h": 161,
+   "anchor_x": 87,
+   "anchor_y": 150
+  },
+  "flowering_bush": {
+   "x": 198,
+   "y": 2,
+   "w": 168,
+   "h": 157,
+   "anchor_x": 84,
+   "anchor_y": 149
+  },
+  "tall_grass": {
+   "x": 394,
+   "y": 2,
+   "w": 172,
+   "h": 151,
+   "anchor_x": 86,
+   "anchor_y": 149
+  },
+  "wildflowers": {
+   "x": 590,
+   "y": 2,
+   "w": 190,
+   "h": 136,
+   "anchor_x": 95,
+   "anchor_y": 132
+  },
+  "ferns": {
+   "x": 2,
+   "y": 185,
+   "w": 192,
+   "h": 159,
+   "anchor_x": 96,
+   "anchor_y": 156
+  },
+  "reeds": {
+   "x": 198,
+   "y": 185,
+   "w": 156,
+   "h": 179,
+   "anchor_x": 78,
+   "anchor_y": 171
+  },
+  "cactus": {
+   "x": 394,
+   "y": 185,
+   "w": 122,
+   "h": 154,
+   "anchor_x": 61,
+   "anchor_y": 149
+  },
+  "desert_shrub": {
+   "x": 590,
+   "y": 185,
+   "w": 180,
+   "h": 154,
+   "anchor_x": 90,
+   "anchor_y": 144
+  },
+  "snowy_shrub": {
+   "x": 2,
+   "y": 368,
+   "w": 174,
+   "h": 157,
+   "anchor_x": 87,
+   "anchor_y": 148
+  },
+  "wheat_sheaf": {
+   "x": 198,
+   "y": 368,
+   "w": 121,
+   "h": 168,
+   "anchor_x": 60,
+   "anchor_y": 166
+  },
+  "mushrooms": {
+   "x": 394,
+   "y": 368,
+   "w": 147,
+   "h": 144,
+   "anchor_x": 73,
+   "anchor_y": 142
+  },
+  "lily_pads": {
+   "x": 590,
+   "y": 368,
+   "w": 176,
+   "h": 122,
+   "anchor_x": 88,
+   "anchor_y": 120
+  }
+ }
+}

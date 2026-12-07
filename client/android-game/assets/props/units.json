@@ -1,0 +1,104 @@
+{
+ "cell": [
+  148,
+  147
+ ],
+ "sprites": {
+  "spearman": {
+   "x": 2,
+   "y": 2,
+   "w": 79,
+   "h": 143,
+   "anchor_x": 39,
+   "anchor_y": 140
+  },
+  "archer": {
+   "x": 150,
+   "y": 2,
+   "w": 92,
+   "h": 124,
+   "anchor_x": 46,
+   "anchor_y": 121
+  },
+  "cavalry": {
+   "x": 298,
+   "y": 2,
+   "w": 110,
+   "h": 143,
+   "anchor_x": 55,
+   "anchor_y": 143
+  },
+  "worker": {
+   "x": 446,
+   "y": 2,
+   "w": 84,
+   "h": 130,
+   "anchor_x": 42,
+   "anchor_y": 127
+  },
+  "farmer": {
+   "x": 2,
+   "y": 149,
+   "w": 89,
+   "h": 120,
+   "anchor_x": 44,
+   "anchor_y": 117
+  },
+  "lumberjack": {
+   "x": 150,
+   "y": 149,
+   "w": 69,
+   "h": 133,
+   "anchor_x": 34,
+   "anchor_y": 130
+  },
+  "miner": {
+   "x": 298,
+   "y": 149,
+   "w": 67,
+   "h": 118,
+   "anchor_x": 33,
+   "anchor_y": 115
+  },
+  "merchant": {
+   "x": 446,
+   "y": 149,
+   "w": 144,
+   "h": 125,
+   "anchor_x": 72,
+   "anchor_y": 123
+  },
+  "settlers": {
+   "x": 2,
+   "y": 296,
+   "w": 128,
+   "h": 133,
+   "anchor_x": 64,
+   "anchor_y": 132
+  },
+  "commander": {
+   "x": 150,
+   "y": 296,
+   "w": 87,
+   "h": 133,
+   "anchor_x": 43,
+   "anchor_y": 132
+  },
+  "scout": {
+   "x": 298,
+   "y": 296,
+   "w": 99,
+   "h": 133,
+   "anchor_x": 49,
+   "anchor_y": 130
+  },
+  "refugees": {
+   "x": 446,
+   "y": 296,
+   "w": 109,
+   "h": 112,
+   "anchor_x": 54,
+   "anchor_y": 110
+  }
+ }
+}

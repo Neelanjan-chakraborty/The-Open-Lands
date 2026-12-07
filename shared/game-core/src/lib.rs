@@ -13,6 +13,7 @@ pub mod province;
 pub mod realtime;
 pub mod rules;
 pub mod territory;
+pub mod visual;
 pub mod worldgen;
 
 pub use hex::{chunk_of, chunk_tiles, distance, from_offset, neighbors, to_offset};

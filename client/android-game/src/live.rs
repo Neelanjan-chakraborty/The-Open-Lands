@@ -30,8 +30,37 @@ pub struct LiveTile {
     pub mine: bool,
 }
 
+/// A building the mirror says exists (mine, or shared by an ally).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveBuilding {
+    pub id: String,
+    pub q: i32,
+    pub r: i32,
+    pub kind: i16,
+    pub level: i32,
+    pub mine: bool,
+    /// What it looks like: foundation, building, built, fire, broken or burnt.
+    pub state: &'static str,
+}
+
+/// An army standing on, or moving across, the map.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveArmy {
+    pub id: String,
+    pub q: i32,
+    pub r: i32,
+    pub dest: Option<(i32, i32)>,
+    /// Art name of the unit that dominates the army (`spearman`, `archer`, `cavalry`).
+    pub unit: &'static str,
+    pub mine: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
+    /// Where the player's settlement is (tile), once the mirror says.
+    pub home: Option<(i32, i32)>,
+    pub buildings: Vec<LiveBuilding>,
+    pub armies: Vec<LiveArmy>,
     pub connected: bool,
     pub status: String,
     pub tiles_total: usize,
@@ -212,18 +241,29 @@ fn serve(session: &Session, out: &Arc<Mutex<Snapshot>>, reconnects: u32) {
                 if is_mine {
                     mine += 1;
                 }
-                if (row.q - 8).abs() <= 8 && (row.r - 8).abs() <= 8 {
-                    tiles.push(LiveTile {
-                        q: row.q,
-                        r: row.r,
-                        mine: is_mine,
-                    });
-                }
+                tiles.push(LiveTile {
+                    q: row.q,
+                    r: row.r,
+                    mine: is_mine,
+                });
             }
         }
         let _ = mine;
+        let (buildings, armies) = if synced {
+            collect_entities(session)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let home = buildings
+            .iter()
+            .filter(|b| b.mine)
+            .min_by_key(|b| (b.kind, b.id.clone()))
+            .map(|b| (b.q, b.r));
         if let Ok(mut snapshot) = out.lock() {
             *snapshot = Snapshot {
+                home,
+                buildings,
+                armies,
                 connected: synced,
                 status: if synced { "live" } else { "syncing" }.into(),
                 tiles_total: session.tile_count(),
@@ -238,6 +278,74 @@ fn serve(session: &Session, out: &Arc<Mutex<Snapshot>>, reconnects: u32) {
         }
         std::thread::sleep(Duration::from_millis(250));
     }
+}
+
+/// Map the server's building state to the art state. A building under construction is a foundation for the first
+/// 40% of the build and a rising frame after that, judged against the device clock.
+fn visual_state(state: &str, since_us: i64, until_us: i64) -> &'static str {
+    match state {
+        "fire" => "fire",
+        "broken" => "broken",
+        "burnt" => "burnt",
+        "constructing" => {
+            let now_us = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_micros() as i64);
+            let span = (until_us - since_us).max(1) as f64;
+            if ((now_us - since_us) as f64 / span) < 0.4 {
+                "foundation"
+            } else {
+                "building"
+            }
+        }
+        _ => "built",
+    }
+}
+
+fn collect_entities(session: &Session) -> (Vec<LiveBuilding>, Vec<LiveArmy>) {
+    let db = &session.conn.db;
+    let mut buildings: Vec<LiveBuilding> = Vec::new();
+    for (rows, mine) in [
+        (db.my_buildings().iter().collect::<Vec<_>>(), true),
+        (db.shared_buildings().iter().collect::<Vec<_>>(), false),
+    ] {
+        buildings.extend(rows.into_iter().map(|b| LiveBuilding {
+            id: b.building_id,
+            q: b.q,
+            r: b.r,
+            kind: b.kind,
+            level: b.level,
+            mine,
+            state: visual_state(&b.state, b.since_us, b.until_us),
+        }));
+    }
+    let mut armies: Vec<LiveArmy> = Vec::new();
+    for (rows, mine) in [
+        (db.my_armies().iter().collect::<Vec<_>>(), true),
+        (db.shared_armies().iter().collect::<Vec<_>>(), false),
+    ] {
+        armies.extend(rows.into_iter().map(|a| {
+            let unit = if a.cavalry >= a.spearmen && a.cavalry >= a.archers {
+                "cavalry"
+            } else if a.archers > a.spearmen {
+                "archer"
+            } else {
+                "spearman"
+            };
+            LiveArmy {
+                id: a.army_id,
+                q: a.q,
+                r: a.r,
+                dest: a.dest_q.zip(a.dest_r).filter(|_| a.status == "moving"),
+                unit,
+                mine,
+            }
+        }));
+    }
+    // Stable order so an unchanged world compares equal.
+    buildings.sort_by(|a, b| a.id.cmp(&b.id));
+    armies.sort_by(|a, b| a.id.cmp(&b.id));
+    (buildings, armies)
 }
 
 #[derive(Component)]

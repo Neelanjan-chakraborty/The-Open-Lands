@@ -1,0 +1,104 @@
+{
+ "cell": [
+  196,
+  186
+ ],
+ "sprites": {
+  "pebbles": {
+   "x": 2,
+   "y": 2,
+   "w": 147,
+   "h": 84,
+   "anchor_x": 73,
+   "anchor_y": 82
+  },
+  "mossy_boulder": {
+   "x": 198,
+   "y": 2,
+   "w": 168,
+   "h": 137,
+   "anchor_x": 84,
+   "anchor_y": 133
+  },
+  "granite_boulder": {
+   "x": 394,
+   "y": 2,
+   "w": 172,
+   "h": 154,
+   "anchor_x": 86,
+   "anchor_y": 150
+  },
+  "standing_stone": {
+   "x": 590,
+   "y": 2,
+   "w": 101,
+   "h": 182,
+   "anchor_x": 50,
+   "anchor_y": 178
+  },
+  "slab": {
+   "x": 2,
+   "y": 188,
+   "w": 189,
+   "h": 103,
+   "anchor_x": 94,
+   "anchor_y": 100
+  },
+  "sandstone": {
+   "x": 198,
+   "y": 188,
+   "w": 186,
+   "h": 125,
+   "anchor_x": 93,
+   "anchor_y": 123
+  },
+  "snowy_rock": {
+   "x": 394,
+   "y": 188,
+   "w": 188,
+   "h": 141,
+   "anchor_x": 94,
+   "anchor_y": 140
+  },
+  "rock_pile": {
+   "x": 590,
+   "y": 188,
+   "w": 189,
+   "h": 140,
+   "anchor_x": 94,
+   "anchor_y": 137
+  },
+  "crystal_rock": {
+   "x": 2,
+   "y": 374,
+   "w": 155,
+   "h": 154,
+   "anchor_x": 77,
+   "anchor_y": 151
+  },
+  "ruined_pillar": {
+   "x": 198,
+   "y": 374,
+   "w": 168,
+   "h": 178,
+   "anchor_x": 84,
+   "anchor_y": 176
+  },
+  "iron_ore": {
+   "x": 394,
+   "y": 374,
+   "w": 192,
+   "h": 143,
+   "anchor_x": 96,
+   "anchor_y": 142
+  },
+  "stepping_stones": {
+   "x": 590,
+   "y": 374,
+   "w": 182,
+   "h": 148,
+   "anchor_x": 91,
+   "anchor_y": 146
+  }
+ }
+}

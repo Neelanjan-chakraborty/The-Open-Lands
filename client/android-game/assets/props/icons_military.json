@@ -1,0 +1,104 @@
+{
+ "cell": [
+  100,
+  100
+ ],
+ "sprites": {
+  "army": {
+   "x": 2,
+   "y": 2,
+   "w": 96,
+   "h": 93,
+   "anchor_x": 48,
+   "anchor_y": 92
+  },
+  "march": {
+   "x": 102,
+   "y": 2,
+   "w": 73,
+   "h": 87,
+   "anchor_x": 36,
+   "anchor_y": 79
+  },
+  "attack": {
+   "x": 202,
+   "y": 2,
+   "w": 92,
+   "h": 94,
+   "anchor_x": 46,
+   "anchor_y": 93
+  },
+  "defend": {
+   "x": 302,
+   "y": 2,
+   "w": 77,
+   "h": 96,
+   "anchor_x": 38,
+   "anchor_y": 95
+  },
+  "scout": {
+   "x": 2,
+   "y": 102,
+   "w": 94,
+   "h": 93,
+   "anchor_x": 47,
+   "anchor_y": 92
+  },
+  "declare_war": {
+   "x": 102,
+   "y": 102,
+   "w": 92,
+   "h": 94,
+   "anchor_x": 46,
+   "anchor_y": 92
+  },
+  "peace_treaty": {
+   "x": 202,
+   "y": 102,
+   "w": 94,
+   "h": 93,
+   "anchor_x": 47,
+   "anchor_y": 92
+  },
+  "alliance": {
+   "x": 302,
+   "y": 102,
+   "w": 92,
+   "h": 92,
+   "anchor_x": 46,
+   "anchor_y": 91
+  },
+  "siege": {
+   "x": 2,
+   "y": 202,
+   "w": 94,
+   "h": 85,
+   "anchor_x": 47,
+   "anchor_y": 84
+  },
+  "retreat": {
+   "x": 102,
+   "y": 202,
+   "w": 86,
+   "h": 92,
+   "anchor_x": 43,
+   "anchor_y": 91
+  },
+  "recruit": {
+   "x": 202,
+   "y": 202,
+   "w": 85,
+   "h": 89,
+   "anchor_x": 42,
+   "anchor_y": 88
+  },
+  "supply": {
+   "x": 302,
+   "y": 202,
+   "w": 94,
+   "h": 77,
+   "anchor_x": 47,
+   "anchor_y": 76
+  }
+ }
+}

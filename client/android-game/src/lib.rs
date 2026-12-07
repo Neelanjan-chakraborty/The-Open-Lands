@@ -1,6 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
+mod art;
+mod camera;
 mod live;
+mod world;
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -8,12 +11,10 @@ use bevy::{
     prelude::*,
 };
 use tol_config::WorldConfig;
-use tol_core::{hex, worldgen};
-use tol_model::{AxialCoord, TerrainType};
+use tol_model::AxialCoord;
 
-const HEX_SIZE: f32 = 18.0;
-const BACKDROP_RADIUS: i32 = 6;
-const WORLD_CENTER: AxialCoord = AxialCoord::new(8, 8);
+use art::HEX_SIZE;
+use world::{WorldMap, tile_pos};
 
 #[bevy_main]
 pub fn main() {
@@ -28,60 +29,63 @@ pub fn main() {
             }),
             ..default()
         }))
-        .add_plugins(live::LivePlugin)
+        .add_plugins((live::LivePlugin, camera::CameraPlugin))
         .add_systems(Startup, setup)
-        .add_systems(Update, (live::hud, tint_owned_tiles))
+        .add_systems(
+            Update,
+            (
+                world::stream_tiles,
+                art::bake_tiles,
+                art::fade_in,
+                art::drift_clouds,
+                art::animate,
+                live::hud,
+                tint_owned_tiles,
+                centre_on_home,
+                showcase,
+                sync_live_world,
+                screenshot_when_asked,
+            ),
+        )
         .run();
 }
 
-fn setup(
+/// `TOL_START=q,r` overrides the dev start tile.
+fn start_tile(config: &WorldConfig) -> AxialCoord {
+    let wanted = std::env::var("TOL_START")
+        .ok()
+        .and_then(|s| {
+            let v: Vec<i32> = s.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+            (v.len() == 2).then(|| AxialCoord::new(v[0], v[1]))
+        })
+        .unwrap_or(world::DEFAULT_START);
+    world::nearest_land(config, wanted)
+}
+
+pub(crate) fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ColorMaterial>>,
+    assets: Res<AssetServer>,
+    mut images: ResMut<Assets<Image>>,
 ) {
-    commands.spawn((Camera2d, Transform::from_xyz(0.0, 0.0, 100.0)));
-
-    let mesh = meshes.add(build_hex_mesh(HEX_SIZE * 0.94));
-    let mut palette: HashMap<TerrainType, Handle<ColorMaterial>> = HashMap::new();
-    for terrain in TerrainType::ALL {
-        palette.insert(terrain, materials.add(terrain_color(terrain)));
-    }
-
+    // The client must use the same world as the server; today that is the default world (seed 42).
     let config = WorldConfig {
         seed: 42,
         width: 256,
         height: 256,
         chunk_size: 16,
     };
-
-    let mut layout = TileLayout::default();
-    let coords = hex::spiral(WORLD_CENTER, BACKDROP_RADIUS);
-    let pixels = coords
-        .iter()
-        .map(|coord| hex::hex_to_pixel(*coord, HEX_SIZE))
-        .collect::<Vec<_>>();
-    let center_x = pixels.iter().map(|(x, _)| x).sum::<f32>() / pixels.len() as f32;
-    let center_y = pixels.iter().map(|(_, y)| y).sum::<f32>() / pixels.len() as f32;
-
-    for (coord, (x, y)) in coords.into_iter().zip(pixels) {
-        let Some(generated) = worldgen::generate_tile(&config, coord) else {
-            continue;
-        };
-        let Some(material) = palette.get(&generated.terrain) else {
-            continue;
-        };
-
-        commands.spawn((
-            Mesh2d(mesh.clone()),
-            MeshMaterial2d(material.clone()),
-            Transform::from_xyz(x - center_x, y - center_y, 0.0),
-        ));
-        layout.0.insert(
-            (coord.q, coord.r),
-            Vec3::new(x - center_x, y - center_y, 1.0),
-        );
-    }
-
+    let start = start_tile(&config);
+    let at = tile_pos((start.q, start.r));
+    // No MSAA: sprite art does not need it and 4x multisampling is costly on a phone GPU.
+    commands.spawn((Camera2d, Msaa::Off, Transform::from_xyz(at.x, at.y, 100.0)));
+    commands.insert_resource(Start(start));
+    commands.insert_resource(camera::Bounds(WorldMap::new(config.clone()).bounds()));
+    commands.insert_resource(WorldMap::new(config));
+    commands.insert_resource(art::Art::load(&assets, &mut images));
+    commands.insert_resource(art::PendingTiles::default());
+    commands.insert_resource(world::Blockers::default());
     commands.insert_resource(Overlays {
         mesh: meshes.add(build_hex_mesh(HEX_SIZE * 0.6)),
         mine: materials.add(ColorMaterial::from_color(Color::srgba(
@@ -92,13 +96,12 @@ fn setup(
         ))),
         spawned: HashMap::new(),
     });
-    commands.insert_resource(layout);
     spawn_title(&mut commands);
 }
 
-/// Screen position of each backdrop tile, so live ownership can be drawn on it.
-#[derive(Resource, Default)]
-struct TileLayout(HashMap<(i32, i32), Vec3>);
+/// The tile the camera starts on.
+#[derive(Resource)]
+struct Start(AxialCoord);
 
 #[derive(Resource)]
 struct Overlays {
@@ -108,15 +111,31 @@ struct Overlays {
     spawned: HashMap<(i32, i32), (Entity, bool)>,
 }
 
+/// Move the camera to the player's settlement once the mirror says where it is.
+fn centre_on_home(
+    state: Res<live::LiveState>,
+    mut done: Local<bool>,
+    mut camera: Query<&mut Transform, With<Camera2d>>,
+) {
+    if *done {
+        return;
+    }
+    if let (Some(home), Ok(mut transform)) = (state.current.home, camera.single_mut()) {
+        let at = tile_pos(home);
+        transform.translation.x = at.x;
+        transform.translation.y = at.y;
+        *done = true;
+    }
+}
+
 /// Mark tiles somebody holds (gold: where I have a building, red: others),
 /// following the live mirror as it changes.
 fn tint_owned_tiles(
     state: Res<live::LiveState>,
-    layout: Option<Res<TileLayout>>,
     overlays: Option<ResMut<Overlays>>,
     mut commands: Commands,
 ) {
-    let (Some(layout), Some(mut overlays)) = (layout, overlays) else {
+    let Some(mut overlays) = overlays else {
         return;
     };
     let wanted: HashMap<(i32, i32), bool> = state
@@ -141,9 +160,7 @@ fn tint_owned_tiles(
         if present.contains(&key) {
             continue;
         }
-        let Some(at) = layout.0.get(&key) else {
-            continue;
-        };
+        let at = tile_pos(key);
         let material = if mine {
             overlays.mine.clone()
         } else {
@@ -153,7 +170,7 @@ fn tint_owned_tiles(
             .spawn((
                 Mesh2d(overlays.mesh.clone()),
                 MeshMaterial2d(material),
-                Transform::from_translation(*at),
+                Transform::from_xyz(at.x, at.y, 1.0),
             ))
             .id();
         overlays.spawned.insert(key, (entity, mine));
@@ -181,22 +198,6 @@ fn build_hex_mesh(size: f32) -> Mesh {
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     mesh.insert_indices(Indices::U32(indices));
     mesh
-}
-
-fn terrain_color(terrain: TerrainType) -> ColorMaterial {
-    let (r, g, b) = match terrain {
-        TerrainType::Plains => (0.38, 0.46, 0.27),
-        TerrainType::Forest => (0.20, 0.34, 0.22),
-        TerrainType::Mountains => (0.42, 0.40, 0.37),
-        TerrainType::Hills => (0.47, 0.43, 0.29),
-        TerrainType::Desert => (0.68, 0.58, 0.38),
-        TerrainType::River => (0.20, 0.42, 0.45),
-        TerrainType::Lake => (0.14, 0.30, 0.36),
-        TerrainType::Swamp => (0.28, 0.34, 0.25),
-        TerrainType::FertileLand => (0.48, 0.53, 0.26),
-        TerrainType::CoastalLand => (0.54, 0.58, 0.42),
-    };
-    ColorMaterial::from_color(Color::srgb(r, g, b))
 }
 
 fn spawn_title(commands: &mut Commands) {
@@ -256,4 +257,190 @@ fn spawn_title(commands: &mut Commands) {
             ..default()
         },
     ));
+}
+
+/// With no live mirror configured, show the art once the tiles around the start are in: every unit
+/// walking, a few attacking, and the buildings (one per hex, a free hex between them).
+#[allow(clippy::too_many_arguments)]
+fn showcase(
+    mut commands: Commands,
+    art: Option<Res<art::Art>>,
+    start: Option<Res<Start>>,
+    world: Res<WorldMap>,
+    pending: Res<art::PendingTiles>,
+    mut blockers: ResMut<world::Blockers>,
+    props: Query<(Entity, &art::Prop)>,
+    mut done: Local<bool>,
+) {
+    let (Some(art), Some(start)) = (art, start) else {
+        return;
+    };
+    if *done
+        || option_env!("TOL_LIVE_MAC").is_some()
+        || world.spawned.len() < 80
+        || !pending.0.is_empty()
+    {
+        return;
+    }
+    *done = true;
+    let tile = |dq: i32, dr: i32| tile_pos((start.0.q + dq, start.0.r + dr));
+    let mut zones = Vec::new();
+    // every kind, built, each in its own player colour; a second row shows one building through all its states
+    for kind in 0..7_i16 {
+        let at = tile(2 * (kind as i32 - 3), 0);
+        art::spawn_building(
+            &mut commands,
+            &art,
+            kind,
+            "built",
+            art::team_colour(kind as usize),
+            at,
+        );
+        zones.push((at, art::building_radius(&art, kind)));
+    }
+    let shown = std::env::var("TOL_SHOW_KIND")
+        .ok()
+        .and_then(|v| v.parse::<i16>().ok())
+        .unwrap_or(4);
+    for (i, state) in ["foundation", "building", "built", "fire", "broken", "burnt"]
+        .iter()
+        .enumerate()
+    {
+        let at = tile(2 * (i as i32 - 3) + 1, 6);
+        art::spawn_building(
+            &mut commands,
+            &art,
+            shown,
+            state,
+            art::team_colour(i + 1),
+            at,
+        );
+        zones.push((at, art::building_radius(&art, shown)));
+    }
+    let walkers = [
+        "spearman",
+        "archer",
+        "cavalry",
+        "worker",
+        "scout",
+        "commander",
+        "merchant",
+        "settlers",
+        "refugees",
+    ];
+    for (i, unit) in walkers.iter().enumerate() {
+        let at = tile(i as i32 - 4, 3);
+        zones.push((at, art::UNIT_RADIUS));
+        let facing = if i % 2 == 0 { "front" } else { "back" };
+        art::spawn_unit(&mut commands, &art, unit, "walk", facing, at);
+    }
+    for (i, unit) in ["spearman", "archer", "commander", "cavalry", "scout"]
+        .iter()
+        .enumerate()
+    {
+        let at = tile(i as i32 - 2, -3);
+        zones.push((at, art::UNIT_RADIUS));
+        let facing = if i % 2 == 0 { "front" } else { "back" };
+        art::spawn_unit(&mut commands, &art, unit, "attack", facing, at);
+    }
+    for (at, r) in &zones {
+        world::clear_props(&mut commands, &props, *at, *r);
+    }
+    blockers.showcase = zones;
+}
+
+/// `TOL_SCREENSHOT=/path/to.png` saves the first stable frame and quits (for checking the art on desktop).
+fn screenshot_when_asked(
+    camera: Query<&Transform, With<Camera2d>>,
+    start: Res<Start>,
+    mut commands: Commands,
+    mut frames: Local<u32>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let Ok(path) = std::env::var("TOL_SCREENSHOT") else {
+        return;
+    };
+    *frames += 1;
+    let at: u32 = std::env::var("TOL_SCREENSHOT_FRAME")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(420);
+    if *frames == at {
+        if let Ok(t) = camera.single() {
+            eprintln!(
+                "camera {:?} start {:?}",
+                t.translation.truncate(),
+                tile_pos((start.0.q, start.0.r))
+            );
+        }
+        commands
+            .spawn(bevy::render::view::screenshot::Screenshot::primary_window())
+            .observe(bevy::render::view::screenshot::save_to_disk(path));
+    }
+    if *frames == at + 60 {
+        exit.write(AppExit::Success);
+    }
+}
+
+/// Marks sprites that exist because the mirror says so (rebuilt when the mirror's world changes).
+#[derive(Component)]
+struct LiveEntity;
+
+/// Draw the live world: the player's and allies' buildings and armies, from the mirror. Rebuilt only
+/// when the snapshot's contents change.
+fn sync_live_world(
+    mut commands: Commands,
+    state: Res<live::LiveState>,
+    art: Option<Res<art::Art>>,
+    mut blockers: ResMut<world::Blockers>,
+    props: Query<(Entity, &art::Prop)>,
+    old: Query<Entity, With<LiveEntity>>,
+    mut last: Local<(Vec<live::LiveBuilding>, Vec<live::LiveArmy>)>,
+) {
+    let Some(art) = art else {
+        return;
+    };
+    let now = &state.current;
+    if !now.connected || (last.0 == now.buildings && last.1 == now.armies) {
+        return;
+    }
+    *last = (now.buildings.clone(), now.armies.clone());
+    for entity in &old {
+        commands.entity(entity).despawn();
+    }
+    blockers.live.clear();
+    for building in &now.buildings {
+        let at = tile_pos((building.q, building.r));
+        let radius = art::building_radius(&art, building.kind);
+        blockers.live.push((at, radius));
+        world::clear_props(&mut commands, &props, at, radius);
+        let team = art::team_colour(if building.mine { 1 } else { 0 });
+        if let Some(entity) =
+            art::spawn_building(&mut commands, &art, building.kind, building.state, team, at)
+        {
+            commands.entity(entity).insert(LiveEntity);
+        }
+    }
+    for army in &now.armies {
+        let pos = tile_pos((army.q, army.r));
+        blockers.live.push((pos, art::UNIT_RADIUS));
+        world::clear_props(&mut commands, &props, pos, art::UNIT_RADIUS);
+        // Face the way it is going: down the screen = front view, up = back view; left = mirrored.
+        let facing = match army.dest {
+            Some(dest) => {
+                let to = tile_pos(dest);
+                let side = if to.x < pos.x { "_left" } else { "" };
+                format!("{}{side}", if to.y <= pos.y { "front" } else { "back" })
+            }
+            None => "front".to_string(),
+        };
+        if let Some(entity) = art::spawn_unit(&mut commands, &art, army.unit, "walk", &facing, pos)
+        {
+            let mut e = commands.entity(entity);
+            e.insert(LiveEntity);
+            if army.dest.is_none() {
+                e.insert(art::Paused); // standing still: hold the first frame
+            }
+        }
+    }
 }

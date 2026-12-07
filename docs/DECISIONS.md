@@ -194,3 +194,11 @@
 
 **Consequences:** Rankings stay open, while war details (who fought whom, troops, plunder) are not leaked to rivals.
 
+
+## ADR-027: Building state is derived, mirrored, and drawn by the client
+
+**Context:** The client has art for six building states (foundation, under construction, built, burning, broken, burnt to the ground) but the server only knew kind and level.
+
+**Decision:** State is never stored twice. The `mirror_building` view (migration 0017) derives it: a pending `build` item in `construction_queue` is a `constructing` entity (its own mirror row, id = the queue item, with `since_us`/`until_us`; the client shows a foundation for the first 40% and the rising frame after that), an open `live_battles` row whose `ctx.dest` is the building's tile makes it `fire`, `condition = 'ruined'` is `burnt`, `'damaged'` is `broken`, else `built`. Triggers re-emit the building when the queue item changes and when a battle opens or finishes on its tile. `ruined` is a supported condition, but **no game rule sets it yet**: ruining a building (and repairing one) is a gameplay decision still to be made.
+
+**Consequences:** The client needs no extra API; the mirror stays disposable and reconcilable (the digest covers the new fields). Old events without a state are read as `built`. Rolling back is `database/rollbacks/0017_down.sql`.

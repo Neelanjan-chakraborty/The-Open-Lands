@@ -180,6 +180,11 @@ pub struct Building {
     pub r: i32,
     pub kind: i16,
     pub level: i32,
+    /// How it looks: constructing, built, fire, broken or burnt.
+    pub state: String,
+    /// While constructing: when it started and when it completes (microseconds since the epoch), else 0.
+    pub since_us: i64,
+    pub until_us: i64,
 }
 
 #[table(accessor = army)]
@@ -641,6 +646,10 @@ fn upsert(ctx: &ReducerContext, entity: &str, id: &str, data: &Value) -> Result<
                 r: i32_of(data, "r")?,
                 kind: i16::try_from(int(data, "kind")?).map_err(|_| "kind out of range")?,
                 level: i32_of(data, "level")?,
+                // older events carry no state: they are plain built buildings
+                state: data.get("state").and_then(|v| v.as_str()).unwrap_or("built").to_owned(),
+                since_us: data.get("since_us").and_then(|v| v.as_i64()).unwrap_or(0),
+                until_us: data.get("until_us").and_then(|v| v.as_i64()).unwrap_or(0),
             };
             ctx.db.building().building_id().delete(&row.building_id);
             ctx.db.building().insert(row);

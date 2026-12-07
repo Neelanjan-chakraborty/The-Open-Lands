@@ -1,0 +1,169 @@
+{
+ "px_per_m": 30.0,
+ "states": [
+  "foundation",
+  "building",
+  "built",
+  "fire",
+  "broken",
+  "burnt"
+ ],
+ "kinds": [
+  "farm",
+  "lumberyard",
+  "quarry",
+  "market",
+  "house",
+  "storehouse",
+  "outpost"
+ ],
+ "buildings": {
+  "farm": {
+   "cell": [
+    299,
+    225
+   ],
+   "anchor": [
+    145.1,
+    150.9
+   ],
+   "footprint_m": 7.0,
+   "fire": {
+    "frames": 8,
+    "frame_w": 263,
+    "frame_h": 226,
+    "offset": [
+     29,
+     -36
+    ],
+    "fps": 10
+   }
+  },
+  "lumberyard": {
+   "cell": [
+    293,
+    231
+   ],
+   "anchor": [
+    138.9,
+    152.1
+   ],
+   "footprint_m": 6.4,
+   "fire": {
+    "frames": 8,
+    "frame_w": 162,
+    "frame_h": 226,
+    "offset": [
+     27,
+     -47
+    ],
+    "fps": 10
+   }
+  },
+  "quarry": {
+   "cell": [
+    304,
+    215
+   ],
+   "anchor": [
+    149.7,
+    147.5
+   ],
+   "footprint_m": 6.4,
+   "fire": {
+    "frames": 8,
+    "frame_w": 166,
+    "frame_h": 157,
+    "offset": [
+     71,
+     -48
+    ],
+    "fps": 10
+   }
+  },
+  "market": {
+   "cell": [
+    311,
+    185
+   ],
+   "anchor": [
+    157.1,
+    109.0
+   ],
+   "footprint_m": 6.8,
+   "fire": {
+    "frames": 8,
+    "frame_w": 182,
+    "frame_h": 167,
+    "offset": [
+     56,
+     -62
+    ],
+    "fps": 10
+   }
+  },
+  "house": {
+   "cell": [
+    278,
+    284
+   ],
+   "anchor": [
+    124.4,
+    218.8
+   ],
+   "footprint_m": 4.8,
+   "fire": {
+    "frames": 8,
+    "frame_w": 181,
+    "frame_h": 237,
+    "offset": [
+     46,
+     -20
+    ],
+    "fps": 10
+   }
+  },
+  "storehouse": {
+   "cell": [
+    287,
+    253
+   ],
+   "anchor": [
+    132.7,
+    174.9
+   ],
+   "footprint_m": 5.6,
+   "fire": {
+    "frames": 8,
+    "frame_w": 247,
+    "frame_h": 249,
+    "offset": [
+     11,
+     -20
+    ],
+    "fps": 10
+   }
+  },
+  "outpost": {
+   "cell": [
+    314,
+    265
+   ],
+   "anchor": [
+    160.4,
+    187.7
+   ],
+   "footprint_m": 7.0,
+   "fire": {
+    "frames": 8,
+    "frame_w": 210,
+    "frame_h": 265,
+    "offset": [
+     61,
+     -51
+    ],
+    "fps": 10
+   }
+  }
+ }
+}

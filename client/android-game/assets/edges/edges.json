@@ -1,0 +1,22 @@
+{
+  "earth": {
+    "height": 72,
+    "variants": 2
+  },
+  "rock": {
+    "height": 116,
+    "variants": 2
+  },
+  "sand": {
+    "height": 100,
+    "variants": 2
+  },
+  "shore": {
+    "height": 127,
+    "variants": 2
+  },
+  "snow": {
+    "height": 86,
+    "variants": 2
+  }
+}

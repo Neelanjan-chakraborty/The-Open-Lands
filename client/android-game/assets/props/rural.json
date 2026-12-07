@@ -1,0 +1,104 @@
+{
+ "cell": [
+  196,
+  177
+ ],
+ "sprites": {
+  "fence": {
+   "x": 2,
+   "y": 2,
+   "w": 174,
+   "h": 140,
+   "anchor_x": 87,
+   "anchor_y": 138
+  },
+  "haystack": {
+   "x": 198,
+   "y": 2,
+   "w": 163,
+   "h": 156,
+   "anchor_x": 81,
+   "anchor_y": 143
+  },
+  "cart": {
+   "x": 394,
+   "y": 2,
+   "w": 182,
+   "h": 156,
+   "anchor_x": 91,
+   "anchor_y": 154
+  },
+  "firewood": {
+   "x": 590,
+   "y": 2,
+   "w": 147,
+   "h": 133,
+   "anchor_x": 73,
+   "anchor_y": 131
+  },
+  "barrels_crates": {
+   "x": 2,
+   "y": 179,
+   "w": 165,
+   "h": 122,
+   "anchor_x": 82,
+   "anchor_y": 121
+  },
+  "wooden_bridge": {
+   "x": 198,
+   "y": 179,
+   "w": 178,
+   "h": 139,
+   "anchor_x": 89,
+   "anchor_y": 137
+  },
+  "signpost": {
+   "x": 394,
+   "y": 179,
+   "w": 73,
+   "h": 140,
+   "anchor_x": 36,
+   "anchor_y": 137
+  },
+  "campfire": {
+   "x": 590,
+   "y": 179,
+   "w": 132,
+   "h": 136,
+   "anchor_x": 66,
+   "anchor_y": 132
+  },
+  "well": {
+   "x": 2,
+   "y": 356,
+   "w": 128,
+   "h": 173,
+   "anchor_x": 64,
+   "anchor_y": 169
+  },
+  "scarecrow": {
+   "x": 198,
+   "y": 356,
+   "w": 115,
+   "h": 163,
+   "anchor_x": 57,
+   "anchor_y": 160
+  },
+  "market_stall": {
+   "x": 394,
+   "y": 356,
+   "w": 162,
+   "h": 171,
+   "anchor_x": 81,
+   "anchor_y": 169
+  },
+  "stone_road": {
+   "x": 590,
+   "y": 356,
+   "w": 192,
+   "h": 112,
+   "anchor_x": 96,
+   "anchor_y": 108
+  }
+ }
+}

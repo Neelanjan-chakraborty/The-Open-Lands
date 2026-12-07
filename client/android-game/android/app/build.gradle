@@ -36,7 +36,7 @@ android {
 
     sourceSets {
         main {
-            assets.srcDirs += files('../../../../assets')
+            assets.srcDirs += files('../../assets')
         }
     }
 }

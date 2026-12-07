@@ -1,0 +1,104 @@
+{
+ "cell": [
+  100,
+  99
+ ],
+ "sprites": {
+  "kingdom": {
+   "x": 2,
+   "y": 2,
+   "w": 81,
+   "h": 90,
+   "anchor_x": 40,
+   "anchor_y": 90
+  },
+  "territory_claim": {
+   "x": 102,
+   "y": 2,
+   "w": 80,
+   "h": 95,
+   "anchor_x": 40,
+   "anchor_y": 95
+  },
+  "province": {
+   "x": 202,
+   "y": 2,
+   "w": 82,
+   "h": 91,
+   "anchor_x": 41,
+   "anchor_y": 90
+  },
+  "chat": {
+   "x": 302,
+   "y": 2,
+   "w": 89,
+   "h": 73,
+   "anchor_x": 44,
+   "anchor_y": 72
+  },
+  "settings": {
+   "x": 2,
+   "y": 101,
+   "w": 82,
+   "h": 83,
+   "anchor_x": 41,
+   "anchor_y": 83
+  },
+  "notifications": {
+   "x": 102,
+   "y": 101,
+   "w": 73,
+   "h": 74,
+   "anchor_x": 36,
+   "anchor_y": 73
+  },
+  "leaderboard": {
+   "x": 202,
+   "y": 101,
+   "w": 70,
+   "h": 82,
+   "anchor_x": 35,
+   "anchor_y": 82
+  },
+  "chronicle": {
+   "x": 302,
+   "y": 101,
+   "w": 96,
+   "h": 77,
+   "anchor_x": 48,
+   "anchor_y": 76
+  },
+  "map": {
+   "x": 2,
+   "y": 200,
+   "w": 91,
+   "h": 79,
+   "anchor_x": 45,
+   "anchor_y": 78
+  },
+  "profile": {
+   "x": 102,
+   "y": 200,
+   "w": 72,
+   "h": 86,
+   "anchor_x": 36,
+   "anchor_y": 86
+  },
+  "home": {
+   "x": 202,
+   "y": 200,
+   "w": 72,
+   "h": 92,
+   "anchor_x": 36,
+   "anchor_y": 91
+  },
+  "close": {
+   "x": 302,
+   "y": 200,
+   "w": 75,
+   "h": 75,
+   "anchor_x": 37,
+   "anchor_y": 74
+  }
+ }
+}

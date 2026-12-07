@@ -1,0 +1,371 @@
+{
+ "attack": {
+  "archer": {
+   "back": {
+    "anchor": [
+     73,
+     170
+    ],
+    "file": "archer_attack_back.webp",
+    "fps": 7,
+    "frame_h": 178,
+    "frame_w": 146,
+    "frames": 12,
+    "scale": 0.2
+   },
+   "front": {
+    "anchor": [
+     67,
+     183
+    ],
+    "file": "archer_attack_front.webp",
+    "fps": 5,
+    "frame_h": 192,
+    "frame_w": 134,
+    "frames": 12,
+    "scale": 0.2
+   }
+  },
+  "cavalry": {
+   "back": {
+    "anchor": [
+     93,
+     183
+    ],
+    "file": "cavalry_attack_back.webp",
+    "fps": 7,
+    "frame_h": 191,
+    "frame_w": 186,
+    "frames": 12,
+    "scale": 0.2
+   },
+   "front": {
+    "anchor": [
+     85,
+     180
+    ],
+    "file": "cavalry_attack_front.webp",
+    "fps": 7,
+    "frame_h": 189,
+    "frame_w": 171,
+    "frames": 12,
+    "scale": 0.2
+   }
+  },
+  "commander": {
+   "back": {
+    "anchor": [
+     91,
+     192
+    ],
+    "file": "commander_attack_back.webp",
+    "fps": 5,
+    "frame_h": 200,
+    "frame_w": 183,
+    "frames": 12,
+    "scale": 0.2
+   },
+   "front": {
+    "anchor": [
+     79,
+     188
+    ],
+    "file": "commander_attack_front.webp",
+    "fps": 6,
+    "frame_h": 195,
+    "frame_w": 159,
+    "frames": 12,
+    "scale": 0.2
+   }
+  },
+  "scout": {
+   "back": {
+    "anchor": [
+     60,
+     168
+    ],
+    "file": "scout_attack_back.webp",
+    "fps": 7,
+    "frame_h": 175,
+    "frame_w": 121,
+    "frames": 12,
+    "scale": 0.2
+   },
+   "front": {
+    "anchor": [
+     77,
+     184
+    ],
+    "file": "scout_attack_front.webp",
+    "fps": 6,
+    "frame_h": 192,
+    "frame_w": 155,
+    "frames": 12,
+    "scale": 0.2
+   }
+  },
+  "spearman": {
+   "back": {
+    "anchor": [
+     95,
+     173
+    ],
+    "file": "spearman_attack_back.webp",
+    "fps": 5,
+    "frame_h": 181,
+    "frame_w": 190,
+    "frames": 12,
+    "scale": 0.2
+   },
+   "front": {
+    "anchor": [
+     83,
+     168
+    ],
+    "file": "spearman_attack_front.webp",
+    "fps": 6,
+    "frame_h": 176,
+    "frame_w": 166,
+    "frames": 12,
+    "scale": 0.2
+   }
+  }
+ },
+ "note": "front = walking/attacking toward the camera, back = away from it. Mirror horizontally for the other side. Idle pose = frame 0. All clips share one scale (meta.scale output px per 960px video px), so unit sizes are true relative to each other; anchor = feet (bottom of the figure).",
+ "walk": {
+  "archer": {
+   "back": {
+    "anchor": [
+     64,
+     166
+    ],
+    "file": "archer_walk_back.webp",
+    "fps": 8,
+    "frame_h": 177,
+    "frame_w": 128,
+    "frames": 12,
+    "scale": 0.2
+   },
+   "front": {
+    "anchor": [
+     69,
+     169
+    ],
+    "file": "archer_walk_front.webp",
+    "fps": 7,
+    "frame_h": 178,
+    "frame_w": 138,
+    "frames": 12,
+    "scale": 0.2
+   }
+  },
+  "cavalry": {
+   "back": {
+    "anchor": [
+     55,
+     178
+    ],
+    "file": "cavalry_walk_back.webp",
+    "fps": 8,
+    "frame_h": 187,
+    "frame_w": 110,
+    "frames": 12,
+    "scale": 0.2
+   },
+   "front": {
+    "anchor": [
+     40,
+     186
+    ],
+    "file": "cavalry_walk_front.webp",
+    "fps": 8,
+    "frame_h": 192,
+    "frame_w": 80,
+    "frames": 12,
+    "scale": 0.2
+   }
+  },
+  "commander": {
+   "back": {
+    "anchor": [
+     53,
+     175
+    ],
+    "file": "commander_walk_back.webp",
+    "fps": 8,
+    "frame_h": 185,
+    "frame_w": 106,
+    "frames": 12,
+    "scale": 0.2
+   },
+   "front": {
+    "anchor": [
+     54,
+     176
+    ],
+    "file": "commander_walk_front.webp",
+    "fps": 8,
+    "frame_h": 185,
+    "frame_w": 108,
+    "frames": 12,
+    "scale": 0.2
+   }
+  },
+  "merchant": {
+   "back": {
+    "anchor": [
+     55,
+     144
+    ],
+    "file": "merchant_walk_back.webp",
+    "fps": 9,
+    "frame_h": 155,
+    "frame_w": 111,
+    "frames": 12,
+    "scale": 0.2
+   },
+   "front": {
+    "anchor": [
+     87,
+     177
+    ],
+    "file": "merchant_walk_front.webp",
+    "fps": 9,
+    "frame_h": 184,
+    "frame_w": 175,
+    "frames": 12,
+    "scale": 0.2
+   }
+  },
+  "refugees": {
+   "back": {
+    "anchor": [
+     73,
+     130
+    ],
+    "file": "refugees_walk_back.webp",
+    "fps": 8,
+    "frame_h": 140,
+    "frame_w": 147,
+    "frames": 12,
+    "scale": 0.2
+   },
+   "front": {
+    "anchor": [
+     67,
+     167
+    ],
+    "file": "refugees_walk_front.webp",
+    "fps": 9,
+    "frame_h": 173,
+    "frame_w": 134,
+    "frames": 12,
+    "scale": 0.2
+   }
+  },
+  "scout": {
+   "back": {
+    "anchor": [
+     63,
+     168
+    ],
+    "file": "scout_walk_back.webp",
+    "fps": 8,
+    "frame_h": 176,
+    "frame_w": 127,
+    "frames": 12,
+    "scale": 0.2
+   },
+   "front": {
+    "anchor": [
+     43,
+     174
+    ],
+    "file": "scout_walk_front.webp",
+    "fps": 9,
+    "frame_h": 181,
+    "frame_w": 86,
+    "frames": 12,
+    "scale": 0.2
+   }
+  },
+  "settlers": {
+   "back": {
+    "anchor": [
+     87,
+     155
+    ],
+    "file": "settlers_walk_back.webp",
+    "fps": 9,
+    "frame_h": 166,
+    "frame_w": 174,
+    "frames": 12,
+    "scale": 0.2
+   },
+   "front": {
+    "anchor": [
+     75,
+     160
+    ],
+    "file": "settlers_walk_front.webp",
+    "fps": 8,
+    "frame_h": 168,
+    "frame_w": 150,
+    "frames": 12,
+    "scale": 0.2
+   }
+  },
+  "spearman": {
+   "back": {
+    "anchor": [
+     51,
+     168
+    ],
+    "file": "spearman_walk_back.webp",
+    "fps": 8,
+    "frame_h": 179,
+    "frame_w": 102,
+    "frames": 12,
+    "scale": 0.2
+   },
+   "front": {
+    "anchor": [
+     46,
+     185
+    ],
+    "file": "spearman_walk_front.webp",
+    "fps": 8,
+    "frame_h": 191,
+    "frame_w": 93,
+    "frames": 12,
+    "scale": 0.2
+   }
+  },
+  "worker": {
+   "back": {
+    "anchor": [
+     56,
+     158
+    ],
+    "file": "worker_walk_back.webp",
+    "fps": 9,
+    "frame_h": 168,
+    "frame_w": 113,
+    "frames": 12,
+    "scale": 0.2
+   },
+   "front": {
+    "anchor": [
+     62,
+     175
+    ],
+    "file": "worker_walk_front.webp",
+    "fps": 8,
+    "frame_h": 184,
+    "frame_w": 125,
+    "frames": 12,
+    "scale": 0.2
+   }
+  }
+ }
+}

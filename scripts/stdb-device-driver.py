@@ -35,6 +35,22 @@ if cmd == "seed":
     state("building", "00000000-0000-4000-8000-000000000020", {"owner": BOB, "q": 5, "r": 5, "kind": 2, "level": 1})
     state("army", "00000000-0000-4000-8000-000000000011", {"owner": ANN, "q": 0, "r": 0, "status": "idle", "dest_q": None, "dest_r": None, "spearmen": 5, "archers": 0, "cavalry": 0})
     state("army", "00000000-0000-4000-8000-000000000021", {"owner": BOB, "q": 5, "r": 5, "status": "idle", "dest_q": None, "dest_r": None, "spearmen": 3, "archers": 0, "cavalry": 0})
+elif cmd == "seed_near":
+    # entities around the client's drawn area (centre tile 8,8) for the live-render check
+    now = int(time.time() * 1e6)
+    b = lambda n, owner, q, r, kind, level=1, st="built", since=0, until=0: state("building", f"00000000-0000-4000-8000-0000000001{n:02x}", {"owner": owner, "q": q, "r": r, "kind": kind, "level": level, "state": st, "since_us": since, "until_us": until})
+    a = lambda n, owner, q, r, dq, dr, sp, ar, cv: state("army", f"00000000-0000-4000-8000-0000000002{n:02x}", {"owner": owner, "q": q, "r": r, "status": "moving" if dq is not None else "idle", "dest_q": dq, "dest_r": dr, "spearmen": sp, "archers": ar, "cavalry": cv})
+    b(1, ANN, 6, 9, 0); b(2, ANN, 8, 9, 1); b(3, ANN, 10, 8, 2); b(4, ANN, 7, 7, 4, 3); b(5, ANN, 9, 6, 5)
+    b(6, BOB, 11, 10, 3); b(7, BOB, 5, 6, 6)
+    # the other states: a build 20% done (foundation), one 70% done (frame), burning, broken, burnt
+    b(8, ANN, 9, 8, 0, st="constructing", since=now - 12_000_000, until=now + 48_000_000)
+    b(9, ANN, 7, 10, 1, st="constructing", since=now - 70_000_000, until=now + 30_000_000)
+    b(10, ANN, 11, 8, 4, st="fire"); b(11, ANN, 6, 8, 3, st="broken"); b(12, ANN, 10, 10, 6, st="burnt")
+    a(1, ANN, 8, 7, None, None, 8, 0, 0)       # spearmen standing
+    a(2, ANN, 7, 8, 9, 10, 0, 0, 6)            # cavalry moving down-right
+    a(3, ANN, 9, 10, 7, 10, 0, 7, 0)           # archers moving left-down
+    a(4, BOB, 10, 7, 11, 5, 5, 0, 0)           # ally spearmen moving up-right
+    state("grant", f"{ANN}:{BOB}", {"viewer": ANN, "owner": BOB, "level": "full"})
 elif cmd == "stream":
     secs, rate = float(sys.argv[2]), float(sys.argv[3])
     end, i = time.time() + secs, 0

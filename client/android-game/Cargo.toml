@@ -16,7 +16,9 @@ name = "tol-client"
 path = "src/main.rs"
 
 [dependencies]
-bevy = { workspace = true, features = ["android-game-activity"] }
+bevy = { workspace = true, features = ["2d", "ui", "android-game-activity", "webp"] }
+serde.workspace = true
+serde_json.workspace = true
 tol-config.workspace = true
 tol-core.workspace = true
 tol-model.workspace = true

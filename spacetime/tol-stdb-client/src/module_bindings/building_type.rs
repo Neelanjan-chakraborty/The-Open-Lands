@@ -13,6 +13,9 @@ pub struct Building {
     pub r: i32,
     pub kind: i16,
     pub level: i32,
+    pub state: String,
+    pub since_us: i64,
+    pub until_us: i64,
 }
 
 impl __sdk::InModule for Building {
@@ -29,6 +32,9 @@ pub struct BuildingCols {
     pub r: __sdk::__query_builder::Col<Building, i32>,
     pub kind: __sdk::__query_builder::Col<Building, i16>,
     pub level: __sdk::__query_builder::Col<Building, i32>,
+    pub state: __sdk::__query_builder::Col<Building, String>,
+    pub since_us: __sdk::__query_builder::Col<Building, i64>,
+    pub until_us: __sdk::__query_builder::Col<Building, i64>,
 }
 
 impl __sdk::__query_builder::HasCols for Building {
@@ -41,6 +47,9 @@ impl __sdk::__query_builder::HasCols for Building {
             r: __sdk::__query_builder::Col::new(table_name, "r"),
             kind: __sdk::__query_builder::Col::new(table_name, "kind"),
             level: __sdk::__query_builder::Col::new(table_name, "level"),
+            state: __sdk::__query_builder::Col::new(table_name, "state"),
+            since_us: __sdk::__query_builder::Col::new(table_name, "since_us"),
+            until_us: __sdk::__query_builder::Col::new(table_name, "until_us"),
         }
     }
 }

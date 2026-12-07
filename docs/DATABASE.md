@@ -285,3 +285,7 @@ Outposts need no table: they are `buildings` rows of kind 6 (the extracted resou
 - Back up the PostgreSQL volume or use `pg_dump` on a schedule.
 - Game events are pruned by age; adjust `EVENT_RETENTION_DAYS` as needed.
 - Do not run destructive migrations without a backup. The schema is designed for forward-only migrations.
+
+### Building states (migration 0017)
+
+`buildings.condition` also allows `ruined`. `mirror_building` now carries `state` (`constructing` from a pending `construction_queue` build, `fire` while a live battle is open on the tile, `burnt` for `ruined`, `broken` for `damaged`, else `built`) plus `since_us`/`until_us` for construction. New triggers: `mirror_construction` on `construction_queue` and `mirror_battle_state` on `live_battles` (touches the buildings on the battle's tile so the normal building trigger re-emits them). Rollback: `database/rollbacks/0017_down.sql`.

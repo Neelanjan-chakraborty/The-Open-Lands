@@ -30,7 +30,7 @@ tol-config = { path = "shared/game-config" }
 tol-world = { path = "server/world-server" }
 
 # Client
-bevy = { version = "0.20.1" }
+bevy = { version = "0.20.1", default-features = false }
 
 # Networking / server
 axum = { version = "0.8.9", features = ["macros", "ws"] }
@@ -76,3 +76,15 @@ clap = { version = "4.6.10", features = ["derive"] }
 # Pinned for the real-time battle phase. Bevy 0.20 <-> Lightyear 0.31.
 # Not enabled in Phase 1 because ordinary world interactions use REST/WebSockets.
 lightyear = "0.31.0"
+
+# Bevy and the texture baking are unusably slow unoptimised; keep our own code debuggable.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+# The Android library ships symbols and debug info otherwise (~190 MB); strip them.
+[profile.release]
+strip = "symbols"
+debug = false

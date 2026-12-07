@@ -116,9 +116,48 @@ pub fn hex_to_pixel(coord: AxialCoord, size: f32) -> (f32, f32) {
     (x, y)
 }
 
+/// Inverse of [`hex_to_pixel`]: the tile whose hexagon contains a world-space point (cube rounding).
+#[must_use]
+pub fn pixel_to_hex(x: f32, y: f32, size: f32) -> AxialCoord {
+    let r = y / (size * 1.5);
+    let q = x / (size * 3.0_f32.sqrt()) - r / 2.0;
+    let (cx, cz) = (q, r);
+    let cy = -cx - cz;
+    let (mut rx, mut ry, mut rz) = (cx.round(), cy.round(), cz.round());
+    let (dx, dy, dz) = ((rx - cx).abs(), (ry - cy).abs(), (rz - cz).abs());
+    if dx > dy && dx > dz {
+        rx = -ry - rz;
+    } else if dy > dz {
+        ry = -rx - rz;
+    } else {
+        rz = -rx - ry;
+    }
+    let _ = ry;
+    AxialCoord::new(rx as i32, rz as i32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pixel_to_hex_inverts_hex_to_pixel_and_covers_the_whole_hexagon() {
+        for q in -40..40 {
+            for r in -40..40 {
+                let c = AxialCoord::new(q, r);
+                let (x, y) = hex_to_pixel(c, 28.0);
+                assert_eq!(pixel_to_hex(x, y, 28.0), c, "centre of {c:?}");
+                // points well inside the hexagon (radius 20 of 28) map back to the same tile
+                for k in 0..6 {
+                    let a = std::f32::consts::FRAC_PI_3 * k as f32 + 0.3;
+                    assert_eq!(
+                        pixel_to_hex(x + 20.0 * a.cos(), y + 20.0 * a.sin(), 28.0),
+                        c
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn offset_roundtrip_handles_negative_rows() {
