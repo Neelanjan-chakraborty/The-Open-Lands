@@ -75,6 +75,7 @@ fn api_routes() -> Router<AppState> {
         .route("/buildings", get(economy::buildings).post(economy::build))
         .route("/buildings/{id}", delete(economy::demolish))
         .route("/buildings/{id}/upgrade", post(economy::upgrade_building))
+        .route("/buildings/{id}/move", post(economy::move_building))
         .route("/settlements/me/upgrade", post(economy::upgrade_settlement))
         .route("/settlements/me/relocate", post(economy::relocate))
         .route("/construction", get(economy::construction))

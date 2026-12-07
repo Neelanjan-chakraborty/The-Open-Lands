@@ -5,8 +5,12 @@ mod armies;
 mod art;
 mod bake;
 mod camera;
+mod hud;
 mod live;
+mod minimap;
 mod roads;
+mod shop;
+mod sidebar;
 mod ui;
 mod workers;
 mod world;
@@ -22,6 +26,17 @@ use tol_model::AxialCoord;
 use art::HEX_SIZE;
 use world::{WorldMap, tile_pos};
 
+/// The desktop window: 1280x720, or `TOL_WINDOW=800x360` to check the layout at a phone's size.
+fn window_size() -> (u32, u32) {
+    std::env::var("TOL_WINDOW")
+        .ok()
+        .and_then(|v| {
+            let (w, h) = v.split_once('x')?;
+            Some((w.parse().ok()?, h.parse().ok()?))
+        })
+        .unwrap_or((1280, 720))
+}
+
 #[bevy_main]
 pub fn main() {
     App::new()
@@ -29,7 +44,7 @@ pub fn main() {
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "The Open Lands".to_string(),
-                resolution: (1280u32, 720u32).into(),
+                resolution: window_size().into(),
                 resizable: true,
                 ..default()
             }),
@@ -40,6 +55,9 @@ pub fn main() {
             camera::CameraPlugin,
             api::ApiPlugin,
             ui::UiPlugin,
+            hud::HudPlugin,
+            sidebar::SidebarPlugin,
+            minimap::MiniMapPlugin,
             workers::WorkersPlugin,
             armies::ArmiesPlugin,
             roads::RoadsPlugin,
@@ -594,11 +612,19 @@ fn sync_live_world(
     for building in &buildings {
         let at = tile_pos((building.q, building.r));
         if building.kind == TOWNHALL_KIND {
-            blockers.live.push((at, 38.0));
-            world::clear_props(&mut commands, &props, at, 38.0);
+            blockers.live.push((at, art::TOWNHALL_RADIUS));
+            world::clear_props(&mut commands, &props, at, art::TOWNHALL_RADIUS);
             if let Some(entity) = art::spawn_townhall(&mut commands, &art, art::team_colour(1), at)
             {
-                commands.entity(entity).insert(LiveEntity);
+                // it selects like any one-tile building (the outline follows the selected tile)
+                commands.entity(entity).insert((
+                    LiveEntity,
+                    ui::BuildingAt {
+                        kind: tol_model::BuildingKind::House,
+                        q: building.q,
+                        r: building.r,
+                    },
+                ));
             }
             continue;
         }

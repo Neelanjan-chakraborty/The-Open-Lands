@@ -21,23 +21,30 @@ use tol_protocol::economy::{BuildingDto, QueueItemDto};
 use crate::{
     api::{Api, ApiState, Command, Session},
     art::{GROUND_Y, HEX_SIZE},
+    hud::HudRect,
     world::{WorldMap, tile_pos},
 };
 
-const BAR_H: f32 = 58.0;
+pub(crate) const BAR_H: f32 = 46.0;
 /// Width of the build panel on the right edge.
-const PANEL_W: f32 = 340.0;
+const PANEL_W: f32 = 320.0;
 /// A press that moves less than this (logical px) and ends within `TAP_SECS` is a tap.
 const TAP_SLOP: f32 = 12.0;
 const TAP_SECS: f32 = 0.45;
+/// Holding a finger still this long on one of your buildings picks it up.
+const LONG_PRESS_SECS: f32 = 0.5;
 /// Troops trained per recruit tap.
 const RECRUIT_SQUAD: i32 = 5;
 
-const INK: Color = Color::srgb(0.96, 0.92, 0.80);
-const DIM: Color = Color::srgb(0.70, 0.66, 0.55);
-const PANEL_BG: Color = Color::srgba(0.09, 0.075, 0.05, 0.88);
+pub(crate) const INK: Color = Color::srgb(0.96, 0.92, 0.80);
+pub(crate) const DIM: Color = Color::srgb(0.70, 0.66, 0.55);
+pub(crate) const PANEL_BG: Color = Color::srgba(0.09, 0.075, 0.05, 0.88);
 const BUTTON: Color = Color::srgb(0.30, 0.21, 0.12);
-const BUTTON_OFF: Color = Color::srgba(0.30, 0.21, 0.12, 0.35);
+const BUTTON_OFF: Color = Color::srgb(0.17, 0.13, 0.09);
+
+pub(crate) fn button_colour(enabled: bool) -> Color {
+    if enabled { BUTTON } else { BUTTON_OFF }
+}
 
 #[derive(Resource, Default)]
 pub struct Selected(pub Option<(i32, i32)>);
@@ -45,13 +52,6 @@ pub struct Selected(pub Option<(i32, i32)>);
 /// The building being placed: chosen in the panel, shown as a halo on the selected tile until confirmed.
 #[derive(Resource, Default)]
 struct Placing(Option<BuildingKind>);
-
-/// Whether the world panel (ranking, chat, alliance offers) is open on the left.
-#[derive(Resource, Default)]
-struct WorldPanel(bool);
-
-#[derive(Component)]
-struct WorldRoot;
 
 /// A tree, rock, bush or ore the player tapped: (tile, index in the tile, what it is).
 #[derive(Resource, Default)]
@@ -64,6 +64,20 @@ struct BuildMenu(bool);
 /// The army being sent somewhere: tap a destination tile to preview the march.
 #[derive(Resource, Default)]
 struct Marching(Option<ArmyId>);
+
+/// A building being carried to a new tile (long press, drag, release).
+pub(crate) struct MoveState {
+    pub id: uuid::Uuid,
+    pub kind: BuildingKind,
+    pub from: (i32, i32),
+}
+
+#[derive(Resource, Default)]
+pub(crate) struct Moving(pub Option<MoveState>);
+
+/// Marks the translucent copy shown while a building is carried: it hovers and pulses.
+#[derive(Component)]
+struct Hover;
 
 /// True while a press that began on the interface is held; the camera ignores input then.
 #[derive(Resource, Default)]
@@ -78,15 +92,11 @@ pub struct BuildingAt {
 }
 
 #[derive(Component)]
-struct BarText;
-#[derive(Component)]
-struct StatusText;
-#[derive(Component)]
-struct PanelRoot;
+pub(crate) struct PanelRoot;
 
 /// What a tap on a button does.
 #[derive(Clone, Copy)]
-enum Action {
+pub(crate) enum Action {
     /// Choose a building to place (shows its halo on the selected tile).
     Pick(BuildingKind),
     /// Order the chosen building on the selected tile.
@@ -101,8 +111,22 @@ enum Action {
     /// Train a squad of this unit.
     Recruit(UnitKind),
     Collect,
-    /// Open or close the world panel.
-    ToggleWorld,
+    /// Pick a builder (sending it out of the town hall if it is inside).
+    CrewTap(u32),
+    /// Pick a free builder: find it on the map, or send one out of the hall.
+    FreeWorker,
+    /// Send a builder back into the town hall.
+    CrewHome(u32),
+    /// Put the builder card away.
+    CrewDone,
+    /// Does nothing (a card that must swallow taps so they do not reach what is behind it).
+    Noop,
+    /// Fold the minimap in or out.
+    ToggleMap,
+    /// Open or close a drawer of the left sidebar.
+    Sidebar(crate::sidebar::Tab),
+    ChatTab(crate::sidebar::ChatTab),
+    BoardTab(crate::sidebar::BoardTab),
     /// Open the build menu.
     OpenBuild,
     /// Harvest the selected prop.
@@ -127,9 +151,9 @@ struct ProgressLabel {
 
 /// A button: tapping inside its rectangle runs `action` (when `enabled`). Hit-tested by hand in `pointer`.
 #[derive(Component)]
-struct Tappable {
-    action: Action,
-    enabled: bool,
+pub(crate) struct Tappable {
+    pub(crate) action: Action,
+    pub(crate) enabled: bool,
 }
 
 pub struct UiPlugin;
@@ -139,23 +163,24 @@ impl Plugin for UiPlugin {
         app.init_resource::<Selected>()
             .init_resource::<Placing>()
             .init_resource::<Marching>()
-            .init_resource::<BuildMenu>()
+            .init_resource::<Moving>()
+            .insert_resource(BuildMenu(std::env::var_os("TOL_MENU").is_some()))
             .init_resource::<SelectedProp>()
-            .insert_resource(WorldPanel(std::env::var_os("TOL_WORLD").is_some()))
             .init_resource::<UiBlock>()
             .add_systems(Startup, setup)
             .add_systems(
                 Update,
                 (
                     pointer,
-                    update_bar,
                     update_progress,
                     outline_selected,
                     placement_ghost,
+                    hide_moving,
+                    hover_pulse,
+                    dev_move_hook,
                     hide_depleted,
                     dev_prop_hook,
                     rebuild_panel,
-                    rebuild_world_panel,
                     draw_overlays,
                     dev_hooks,
                     dev_army_hooks,
@@ -165,84 +190,25 @@ impl Plugin for UiPlugin {
     }
 }
 
-fn setup(mut commands: Commands, mut gizmo_config: ResMut<GizmoConfigStore>) {
+fn setup(mut gizmo_config: ResMut<GizmoConfigStore>) {
     // Thicker marker lines: the halo and prisms must read at phone size.
     gizmo_config
         .config_mut::<DefaultGizmoConfigGroup>()
         .0
         .line
         .width = 2.0;
-    commands
-        .spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                top: Val::Px(0.0),
-                width: Val::Percent(100.0),
-                height: Val::Px(BAR_H),
-                padding: UiRect::axes(Val::Px(30.0), Val::Px(6.0)),
-                flex_direction: FlexDirection::Row,
-                justify_content: JustifyContent::SpaceBetween,
-                align_items: AlignItems::Center,
-                ..default()
-            },
-            BackgroundColor(PANEL_BG),
-        ))
-        .with_children(|bar| {
-            bar.spawn(Node {
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(2.0),
-                ..default()
-            })
-            .with_children(|left| {
-                left.spawn((
-                    BarText,
-                    Text::new("..."),
-                    TextFont::from_font_size(14.0),
-                    TextColor(INK),
-                ));
-                left.spawn((
-                    StatusText,
-                    Text::new(""),
-                    TextFont::from_font_size(13.0),
-                    TextColor(DIM),
-                ));
-            });
-            bar.spawn(Node {
-                column_gap: Val::Px(10.0),
-                ..default()
-            })
-            .with_children(|buttons| {
-                for (action, label) in [
-                    (Action::OpenBuild, "Build"),
-                    (Action::ToggleWorld, "World"),
-                    (Action::Collect, "Collect"),
-                ] {
-                    buttons
-                        .spawn((
-                            Tappable {
-                                action,
-                                enabled: true,
-                            },
-                            Node {
-                                padding: UiRect::axes(Val::Px(18.0), Val::Px(10.0)),
-                                ..default()
-                            },
-                            BackgroundColor(BUTTON),
-                        ))
-                        .with_child((
-                            Text::new(label),
-                            TextFont::from_font_size(15.0),
-                            TextColor(INK),
-                        ));
-                }
-            });
-        });
 }
 
-fn over_ui(pos: Vec2, window_width: f32, panel_open: bool, world_open: bool) -> bool {
-    pos.y < BAR_H
-        || (panel_open && pos.x > window_width - PANEL_W)
-        || (world_open && pos.x < PANEL_W)
+/// Is this logical-pixel position inside any HUD rectangle (top bar, queue strip, dock, panels)?
+fn over_ui(
+    pos: Vec2,
+    scale: f32,
+    rects: &Query<(&ComputedNode, &UiGlobalTransform), With<HudRect>>,
+) -> bool {
+    let physical = pos * scale;
+    rects
+        .iter()
+        .any(|(node, transform)| node.contains_point(*transform, physical))
 }
 
 /// The interface modes a tap can change, bundled to keep `pointer` within Bevy's parameter limit.
@@ -250,7 +216,12 @@ fn over_ui(pos: Vec2, window_width: f32, panel_open: bool, world_open: bool) -> 
 struct Modes<'w> {
     placing: ResMut<'w, Placing>,
     marching: ResMut<'w, Marching>,
-    world_panel: ResMut<'w, WorldPanel>,
+    sidebar: ResMut<'w, crate::sidebar::Sidebar>,
+    map: ResMut<'w, crate::minimap::MapOpen>,
+    moving: ResMut<'w, Moving>,
+    session: Res<'w, Session>,
+    crew: ResMut<'w, crate::workers::Crew>,
+    pan: ResMut<'w, crate::workers::PanTo>,
     menu: ResMut<'w, BuildMenu>,
     sel_prop: ResMut<'w, SelectedProp>,
 }
@@ -258,6 +229,7 @@ struct Modes<'w> {
 /// Taps select tiles; presses that begin on the interface block the camera.
 #[allow(clippy::too_many_arguments)]
 fn pointer(
+    mut commands: Commands,
     time: Res<Time>,
     mouse: Res<ButtonInput<MouseButton>>,
     touches: Res<Touches>,
@@ -266,6 +238,7 @@ fn pointer(
     world: Res<WorldMap>,
     api: Res<Api>,
     buttons: Query<(&Tappable, &ComputedNode, &UiGlobalTransform)>,
+    rects: Query<(&ComputedNode, &UiGlobalTransform), With<HudRect>>,
     mut selected: ResMut<Selected>,
     mut modes: Modes,
     props: Query<(&crate::art::Prop, &Visibility)>,
@@ -279,7 +252,6 @@ fn pointer(
     if std::env::var_os("TOL_SCREENSHOT").is_some() {
         return;
     }
-    let panel_open = selected.0.is_some() || modes.menu.0 || modes.placing.0.is_some();
     let now = time.elapsed_secs();
     // The pointer of this frame: a touch if there is one, else the mouse.
     let touch = touches.iter().next();
@@ -293,13 +265,60 @@ fn pointer(
     let held = mouse.pressed(MouseButton::Left) || touch.is_some();
 
     if started && let Some(p) = pos {
-        *press = Some((
-            p,
-            now,
-            over_ui(p, window.width(), panel_open, modes.world_panel.0),
-        ));
+        *press = Some((p, now, over_ui(p, window.scale_factor(), &rects)));
     }
-    block.0 = held && press.is_some_and(|(_, _, on_ui)| on_ui);
+    // A long press on one of my buildings picks it up; it then follows the finger until it is let go.
+    if held
+        && modes.moving.0.is_none()
+        && modes.placing.0.is_none()
+        && modes.marching.0.is_none()
+        && let Some((from, at, false)) = *press
+        && now - at >= LONG_PRESS_SECS
+        && pos.is_some_and(|p| p.distance(from) < TAP_SLOP * 1.5)
+        && let Ok(point) = cam.viewport_to_world_2d(cam_t, from)
+    {
+        let tile = hex::pixel_to_hex(point.x, point.y / GROUND_Y, HEX_SIZE);
+        if let Here::Built(b, None) = what_is_at(&modes.session.state, (tile.q, tile.r))
+            && b.kind != BuildingKind::Outpost
+        {
+            modes.moving.0 = Some(MoveState {
+                id: b.id.as_uuid(),
+                kind: b.kind,
+                from: (b.q, b.r),
+            });
+            modes.placing.0 = Some(b.kind);
+            modes.sel_prop.0 = None;
+            selected.0 = Some((b.q, b.r));
+        }
+    }
+    if modes.moving.0.is_some()
+        && held
+        && let Some(p) = pos
+        && let Ok(point) = cam.viewport_to_world_2d(cam_t, p)
+    {
+        let tile = hex::pixel_to_hex(point.x, point.y / GROUND_Y, HEX_SIZE);
+        if worldgen::generate_tile(&world.config, tile).is_some() {
+            selected.0 = Some((tile.q, tile.r));
+        }
+    }
+    block.0 = held && (modes.moving.0.is_some() || press.is_some_and(|(_, _, on_ui)| on_ui));
+    if released && let Some(mv) = modes.moving.0.take() {
+        *press = None;
+        modes.placing.0 = None;
+        let target = selected.0.unwrap_or(mv.from);
+        let verdict = evaluate(mv.kind, target, &modes.session.state, &world, Some(mv.from));
+        if target != mv.from && placement::first_block(&verdict).is_none() {
+            api.send(Command::MoveBuilding {
+                id: mv.id,
+                q: target.0,
+                r: target.1,
+            });
+            crate::workers::spawn_dust(&mut commands, tile_pos(target));
+        } else {
+            selected.0 = Some(mv.from);
+        }
+        return;
+    }
     if released && let Some((from, at, on_ui)) = press.take() {
         let end = touches
             .iter_just_released()
@@ -311,13 +330,41 @@ fn pointer(
         if on_ui && tap {
             // A tap on the interface: run the button under the finger.
             let physical = end * window.scale_factor();
-            for (button, node, transform) in &buttons {
-                if button.enabled && node.contains_point(*transform, physical) {
+            // Only the smallest button under the finger counts, so a card on top of a dimmed backdrop (itself a
+            // button) takes the tap and the backdrop only gets taps that miss the card.
+            let top = buttons
+                .iter()
+                .filter(|(_, node, transform)| node.contains_point(**transform, physical))
+                .min_by(|a, b| {
+                    let (a, b) = (a.1.size(), b.1.size());
+                    (a.x * a.y).total_cmp(&(b.x * b.y))
+                });
+            for (button, _, _) in top.into_iter().filter(|(b, _, _)| b.enabled) {
+                {
                     match (button.action, selected.0) {
                         (Action::Collect, _) => api.send(Command::Collect),
-                        (Action::ToggleWorld, _) => modes.world_panel.0 = !modes.world_panel.0,
+                        (Action::Noop, _) => {}
+                        (Action::ToggleMap, _) => {
+                            modes.map.0 = !modes.map.0;
+                            if modes.map.0 {
+                                modes.sidebar.open = None;
+                                modes.menu.0 = false;
+                            }
+                        }
+                        (Action::Sidebar(tab), _) => {
+                            modes.menu.0 = false;
+                            modes.map.0 = false;
+                            modes.sidebar.open = if modes.sidebar.open == Some(tab) {
+                                None
+                            } else {
+                                Some(tab)
+                            };
+                        }
+                        (Action::ChatTab(tab), _) => modes.sidebar.chat = tab,
+                        (Action::BoardTab(tab), _) => modes.sidebar.board = tab,
                         (Action::Say(line), _) => api.send(Command::Say {
                             body: line.to_string(),
+                            team: modes.sidebar.chat == crate::sidebar::ChatTab::Team,
                         }),
                         (Action::AcceptOffer(id), _) => api.send(Command::AcceptOffer { id }),
                         (Action::Pick(kind), _) => {
@@ -326,13 +373,46 @@ fn pointer(
                             modes.placing.0 = Some(kind);
                         }
                         (Action::Harvest, _) => {
-                            if let Some((q, r, prop, _)) = modes.sel_prop.0.take() {
-                                api.send(Command::Harvest { q, r, prop });
+                            // a builder does it: the one picked, else the nearest free one
+                            if let Some((q, r, prop, _)) = modes.sel_prop.0.take()
+                                && let Some(target) = props
+                                    .iter()
+                                    .find(|(p, _)| p.tile == (q, r) && p.index == prop)
+                                    .map(|(p, _)| crate::workers::PropRef::of(p))
+                            {
+                                let chosen = modes
+                                    .crew
+                                    .selected
+                                    .filter(|id| modes.crew.member(*id).is_some())
+                                    .or_else(|| modes.crew.pick_free(target.pos));
+                                if let Some(id) = chosen {
+                                    modes.crew.assign_gather(id, target);
+                                    modes.crew.select(Some(id));
+                                }
                             }
                         }
+                        (Action::CrewTap(id), _) => {
+                            modes.crew.send_out(id);
+                            modes.crew.select(Some(id));
+                            modes.pan.0 = modes.crew.member(id).map(|m| m.position());
+                        }
+                        (Action::FreeWorker, _) => {
+                            let door = modes.crew.door();
+                            if let Some(id) = modes.crew.pick_free(door) {
+                                modes.crew.send_out(id);
+                                modes.crew.select(Some(id));
+                                modes.pan.0 = modes.crew.member(id).map(|m| m.position());
+                            }
+                        }
+                        (Action::CrewHome(id), _) => {
+                            modes.crew.home(id);
+                            modes.crew.select(None);
+                        }
+                        (Action::CrewDone, _) => modes.crew.select(None),
                         (Action::OpenBuild, _) => {
                             modes.marching.0 = None;
                             modes.placing.0 = None;
+                            modes.sidebar.open = None;
                             modes.menu.0 = true;
                         }
                         (Action::Cancel, _) => {
@@ -372,8 +452,17 @@ fn pointer(
             let Ok(point) = cam.viewport_to_world_2d(cam_t, end) else {
                 return;
             };
-            // A tap on a harvestable tree, rock or ore picks that prop (placing or marching takes taps first).
             modes.sel_prop.0 = None;
+            // A tap on a builder picks it.
+            if modes.placing.0.is_none()
+                && modes.marching.0.is_none()
+                && let Some(id) = modes.crew.nearest_outside(point, 20.0)
+            {
+                modes.crew.select(Some(id));
+                selected.0 = None;
+                return;
+            }
+            // A tap on a harvestable tree, rock or ore picks that prop (placing or marching takes taps first).
             if modes.placing.0.is_none() && modes.marching.0.is_none() {
                 let hit = props
                     .iter()
@@ -388,10 +477,31 @@ fn pointer(
                     .min_by(|(a, _), (b, _)| {
                         a.pos.distance(point).total_cmp(&b.pos.distance(point))
                     })
-                    .map(|(p, _)| (p.tile.0, p.tile.1, p.index, p.def));
-                if let Some(found) = hit {
-                    modes.sel_prop.0 = Some(found);
-                    selected.0 = Some((found.0, found.1));
+                    .map(|(p, _)| (crate::workers::PropRef::of(p), p.def));
+                if let Some((target, def)) = hit {
+                    // with a builder picked, the tap is an order
+                    if let Some(id) = modes.crew.selected {
+                        modes.crew.assign_gather(id, target);
+                        return;
+                    }
+                    modes.sel_prop.0 = Some((target.tile.0, target.tile.1, target.index, def));
+                    selected.0 = Some(target.tile);
+                    return;
+                }
+                // ... or the ground: walk there, or go and build if it is a building site
+                if let Some(id) = modes.crew.selected {
+                    let tile = hex::pixel_to_hex(point.x, point.y / GROUND_Y, HEX_SIZE);
+                    if worldgen::generate_tile(&world.config, tile)
+                        .is_some_and(|g| g.terrain.is_claimable())
+                    {
+                        match what_is_at(&modes.session.state, (tile.q, tile.r)) {
+                            Here::Constructing(item) => {
+                                let item = item.id.as_uuid();
+                                modes.crew.assign_build(id, item, point);
+                            }
+                            _ => modes.crew.go(id, point),
+                        }
+                    }
                     return;
                 }
             }
@@ -413,54 +523,12 @@ fn prop_name(key: &str) -> String {
     })
 }
 
-fn resource_name(kind: ResourceKind) -> &'static str {
+pub(crate) fn resource_name(kind: ResourceKind) -> &'static str {
     match kind {
         ResourceKind::Food => "Food",
         ResourceKind::Wood => "Wood",
         ResourceKind::Stone => "Stone",
         ResourceKind::Gold => "Gold",
-    }
-}
-
-fn update_bar(
-    session: Res<Session>,
-    mut bar: Query<&mut Text, (With<BarText>, Without<StatusText>)>,
-    mut status: Query<&mut Text, (With<StatusText>, Without<BarText>)>,
-) {
-    let s = &session.state;
-    if let Ok(mut text) = bar.single_mut() {
-        text.0 = match &s.economy {
-            Some(e) => {
-                let stocks: Vec<String> = e
-                    .resources
-                    .iter()
-                    .map(|r| {
-                        if r.production_per_hour != 0 {
-                            format!(
-                                "{} {} {:+}/h",
-                                resource_name(r.resource),
-                                r.amount,
-                                r.production_per_hour
-                            )
-                        } else {
-                            format!("{} {}", resource_name(r.resource), r.amount)
-                        }
-                    })
-                    .collect();
-                if e.queue.is_empty() {
-                    stocks.join("   ")
-                } else {
-                    format!("{}   Queue {}", stocks.join("   "), e.queue.len())
-                }
-            }
-            None => "waiting for the server...".to_owned(),
-        };
-    }
-    if let Ok(mut text) = status.single_mut() {
-        text.0 = s
-            .message
-            .clone()
-            .unwrap_or_else(|| format!("{} - {}", s.username, s.status));
     }
 }
 
@@ -487,7 +555,7 @@ fn unit_name(kind: UnitKind) -> &'static str {
     }
 }
 
-fn kind_name(kind: BuildingKind) -> &'static str {
+pub(crate) fn kind_name(kind: BuildingKind) -> &'static str {
     match kind {
         BuildingKind::Farm => "Farm",
         BuildingKind::Lumberyard => "Lumberyard",
@@ -580,17 +648,20 @@ fn claim_view(s: &ApiState, world: &WorldMap, tile: (i32, i32)) -> Result<i64, &
 }
 
 /// Judge placing `kind` anchored on `anchor` with the same rule the server enforces.
+/// `skip` is the anchor of a building being moved: it does not block its own new place.
 fn evaluate(
     kind: BuildingKind,
     anchor: (i32, i32),
     s: &ApiState,
     world: &WorldMap,
+    skip: Option<(i32, i32)>,
 ) -> Vec<(AxialCoord, Option<Blocked>)> {
     let mut others: Vec<(BuildingKind, AxialCoord)> = Vec::new();
     if let Some(e) = &s.economy {
         others.extend(
             e.buildings
                 .iter()
+                .filter(|b| Some((b.q, b.r)) != skip)
                 .map(|b| (b.kind, AxialCoord::new(b.q, b.r))),
         );
         others.extend(e.queue.iter().filter_map(|i| {
@@ -617,7 +688,7 @@ fn evaluate(
     )
 }
 
-fn spawn_progress(
+pub(crate) fn spawn_progress(
     p: &mut ChildSpawnerCommands,
     verb: &str,
     from: chrono::DateTime<chrono::Utc>,
@@ -651,7 +722,12 @@ fn spawn_progress(
     });
 }
 
-fn text_line(p: &mut ChildSpawnerCommands, text: impl Into<String>, size: f32, colour: Color) {
+pub(crate) fn text_line(
+    p: &mut ChildSpawnerCommands,
+    text: impl Into<String>,
+    size: f32,
+    colour: Color,
+) {
     p.spawn((
         Text::new(text.into()),
         TextFont::from_font_size(size),
@@ -659,7 +735,7 @@ fn text_line(p: &mut ChildSpawnerCommands, text: impl Into<String>, size: f32, c
     ));
 }
 
-fn button(
+pub(crate) fn button(
     p: &mut ChildSpawnerCommands,
     action: Action,
     enabled: bool,
@@ -690,11 +766,12 @@ fn spawn_panel_root(commands: &mut Commands) -> Entity {
     commands
         .spawn((
             PanelRoot,
+            HudRect,
             Node {
                 position_type: PositionType::Absolute,
-                top: Val::Px(BAR_H),
-                right: Val::Px(0.0),
-                bottom: Val::Px(0.0),
+                right: Val::Px(10.0),
+                bottom: Val::Px(84.0),
+                max_height: Val::Percent(68.0),
                 width: Val::Px(PANEL_W),
                 padding: UiRect::all(Val::Px(10.0)),
                 flex_direction: FlexDirection::Column,
@@ -706,33 +783,6 @@ fn spawn_panel_root(commands: &mut Commands) -> Entity {
         .id()
 }
 
-/// The buildings you can choose to place, with their costs.
-fn build_grid(p: &mut ChildSpawnerCommands, config: &EconomyConfig) {
-    p.spawn(Node {
-        flex_wrap: FlexWrap::Wrap,
-        column_gap: Val::Px(8.0),
-        row_gap: Val::Px(8.0),
-        ..default()
-    })
-    .with_children(|grid| {
-        for kind in BuildingKind::ALL {
-            let size = if placement::radius(kind) > 0 {
-                " (large)"
-            } else {
-                ""
-            };
-            button(
-                grid,
-                Action::Pick(kind),
-                true,
-                &format!("{}{size}", kind_name(kind)),
-                Some(cost_label(config, kind)),
-                Val::Percent(48.0),
-            );
-        }
-    });
-}
-
 /// What the panel was last built for: the selected tile, the building being placed, the data revision.
 type PanelKey = (
     Option<(i32, i32)>,
@@ -741,6 +791,7 @@ type PanelKey = (
     u64,
     bool,
     Option<(i32, i32, u8)>,
+    u64,
 );
 
 /// The side panel: inspect a building (construction progress, or health once built), or place a new one.
@@ -752,8 +803,13 @@ fn rebuild_panel(
     marching: Res<Marching>,
     menu: Res<BuildMenu>,
     sel_prop: Res<SelectedProp>,
+    moving: Res<Moving>,
+    crew: Res<crate::workers::Crew>,
     session: Res<Session>,
     world: Res<WorldMap>,
+    icons: Res<crate::hud::Icons>,
+    compact: Res<crate::hud::Compact>,
+    art: Option<Res<crate::art::Art>>,
     panel: Query<Entity, With<PanelRoot>>,
     mut last: Local<PanelKey>,
 ) {
@@ -764,6 +820,7 @@ fn rebuild_panel(
         session.state.revision,
         menu.0,
         sel_prop.0.map(|(q, r, i, _)| (q, r, i)),
+        crew.rev,
     );
     if *last == key {
         return;
@@ -772,21 +829,52 @@ fn rebuild_panel(
     for e in &panel {
         commands.entity(e).despawn();
     }
-    // The build menu, or the prompt to tap the map once a building is chosen, take the panel before any tile.
-    if menu.0 || (selected.0.is_none() && placing.0.is_some()) {
+    // No card while a building is being carried.
+    if moving.0.is_some() {
+        return;
+    }
+    // The build menu is the shop sheet; the prompt to tap the map once a building is chosen takes the card.
+    if menu.0 {
+        let config = EconomyConfig::default();
+        crate::shop::spawn_shop(
+            &mut commands,
+            &config,
+            &session.state,
+            &icons,
+            art.as_deref(),
+            compact.0,
+        );
+        return;
+    }
+    if selected.0.is_none() && placing.0.is_some() {
         let config = EconomyConfig::default();
         let root = spawn_panel_root(&mut commands);
         commands.entity(root).with_children(|p| {
-            if menu.0 {
-                text_line(p, "Build  (f food, w wood, s stone, g gold)", 16.0, INK);
-                build_grid(p, &config);
-                button(p, Action::Cancel, true, "Close", None, Val::Percent(100.0));
-            } else if let Some(kind) = placing.0 {
+            if let Some(kind) = placing.0 {
                 text_line(p, format!("Placing a {}", kind_name(kind)), 16.0, INK);
                 text_line(p, "Tap the map to put its halo there.", 14.0, DIM);
                 text_line(p, format!("Cost: {}", cost_label(&config, kind)), 13.0, DIM);
                 button(p, Action::Cancel, true, "Cancel", None, Val::Percent(100.0));
             }
+        });
+        return;
+    }
+    // A builder that is picked gets a card of its own (unless a tile is selected: then the tile's card shows).
+    if selected.0.is_none()
+        && let Some(m) = crew.selected.and_then(|id| crew.member(id))
+    {
+        let root = spawn_panel_root(&mut commands);
+        commands.entity(root).with_children(|p| {
+            text_line(p, format!("Builder {}", m.id), 16.0, INK);
+            text_line(p, format!("HP {}  -  {}", m.hp, m.label()), 14.0, DIM);
+            text_line(
+                p,
+                "Tap a tree, rock, ore or bush to gather (it carries the load home and keeps going), the ground to walk, or a building site to build.",
+                12.0,
+                DIM,
+            );
+            button(p, Action::CrewHome(m.id), true, "Send home", None, Val::Percent(100.0));
+            button(p, Action::CrewDone, true, "Done", None, Val::Percent(100.0));
         });
         return;
     }
@@ -864,7 +952,7 @@ fn rebuild_panel(
             return;
         }
         if let Some(kind) = placing.0 {
-            let verdict = evaluate(kind, (q, r), s, &world);
+            let verdict = evaluate(kind, (q, r), s, &world, None);
             let blocked = placement::first_block(&verdict);
             let (note, colour) = match blocked {
                 None => (
@@ -1008,10 +1096,11 @@ fn rebuild_panel(
                     14.0,
                     INK,
                 );
+                crate::workers::spawn_tiles(p, &crew, crew.selected, art.as_deref());
                 text_line(
                     p,
-                    "The town hall makes builders. Build a barracks, archery range or stable to train troops.",
-                    13.0,
+                    "Tap a builder to send it out. The town hall makes builders; barracks, archery ranges and stables train troops.",
+                    12.0,
                     DIM,
                 );
             }
@@ -1211,6 +1300,7 @@ fn placement_ghost(
     art: Option<Res<crate::art::Art>>,
     placing: Res<Placing>,
     selected: Res<Selected>,
+    moving: Res<Moving>,
     session: Res<Session>,
     world: Res<WorldMap>,
     ghosts: Query<Entity, With<PlacementGhost>>,
@@ -1220,7 +1310,9 @@ fn placement_ghost(
         return;
     };
     let want = placing.0.zip(selected.0).map(|(kind, tile)| {
-        let ok = placement::first_block(&evaluate(kind, tile, &session.state, &world)).is_none();
+        let skip = moving.0.as_ref().map(|m| m.from);
+        let ok =
+            placement::first_block(&evaluate(kind, tile, &session.state, &world, skip)).is_none();
         (kind, tile, ok)
     });
     if *last == want {
@@ -1240,11 +1332,80 @@ fn placement_ghost(
             .iter()
             .position(|k| *k == kind)
             .unwrap_or(0);
-        if let Some(e) =
-            crate::art::spawn_ghost(&mut commands, &art, index as i16, tint, tile_pos(tile))
-        {
+        // a carried building hovers a little above the ground
+        let lift = if moving.0.is_some() {
+            Vec2::new(0.0, 10.0)
+        } else {
+            Vec2::ZERO
+        };
+        if let Some(e) = crate::art::spawn_ghost(
+            &mut commands,
+            &art,
+            index as i16,
+            tint,
+            tile_pos(tile) + lift,
+        ) {
             commands.entity(e).insert(PlacementGhost);
+            if moving.0.is_some() {
+                commands.entity(e).insert(Hover);
+            }
         }
+    }
+}
+
+/// The building being carried is drawn only as its hovering copy; its real place shows empty meanwhile.
+fn hide_moving(moving: Res<Moving>, mut buildings: Query<(&BuildingAt, &mut Visibility)>) {
+    let from = moving.0.as_ref().map(|m| m.from);
+    for (at, mut visibility) in &mut buildings {
+        let want = if Some((at.q, at.r)) == from {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+        visibility.set_if_neq(want);
+    }
+}
+
+/// The carried building's copy breathes a little, so it reads as lifted.
+fn hover_pulse(time: Res<Time>, mut hovering: Query<&mut Transform, With<Hover>>) {
+    let k = 1.04 + 0.03 * (time.elapsed_secs() * 6.0).sin();
+    for mut t in &mut hovering {
+        t.scale = Vec3::splat(k);
+    }
+}
+
+/// `TOL_MOVE_TO=q,r`: pick up my first building and hover it over that tile (to check the carry without a
+/// pointer).
+fn dev_move_hook(
+    session: Res<Session>,
+    mut moving: ResMut<Moving>,
+    mut placing: ResMut<Placing>,
+    mut selected: ResMut<Selected>,
+    mut done: Local<bool>,
+) {
+    if *done || !session.state.signed_in {
+        return;
+    }
+    let Ok(v) = std::env::var("TOL_MOVE_TO") else {
+        *done = true;
+        return;
+    };
+    let n: Vec<i32> = v.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+    let Some(e) = &session.state.economy else {
+        return;
+    };
+    *done = true;
+    if let (2, Some(b)) = (
+        n.len(),
+        e.buildings.iter().find(|b| b.kind != BuildingKind::Outpost),
+    ) {
+        moving.0 = Some(MoveState {
+            id: b.id.as_uuid(),
+            kind: b.kind,
+            from: (b.q, b.r),
+        });
+        placing.0 = Some(b.kind);
+        selected.0 = Some((n[0], n[1]));
     }
 }
 
@@ -1342,6 +1503,7 @@ fn draw_overlays(
     selected: Res<Selected>,
     placing: Res<Placing>,
     marching: Res<Marching>,
+    moving: Res<Moving>,
     session: Res<Session>,
     world: Res<WorldMap>,
     mut outlines: Local<Outlines>,
@@ -1366,7 +1528,8 @@ fn draw_overlays(
     let mut flash = false;
     let mut halo: Option<(Vec2, f32, bool)> = None;
     if let (Some(kind), Some((q, r))) = (placing.0, selected.0) {
-        let verdict = evaluate(kind, (q, r), &session.state, &world);
+        let skip = moving.0.as_ref().map(|m| m.from);
+        let verdict = evaluate(kind, (q, r), &session.state, &world, skip);
         flash = verdict
             .iter()
             .any(|(_, b)| matches!(b, Some(Blocked::NotOwned)));
@@ -1504,7 +1667,10 @@ fn dev_army_hooks(session: Res<Session>, api: Res<Api>, mut step: Local<u8>) {
     if *step == 0 {
         *step = 1;
         if let Ok(line) = std::env::var("TOL_SAY") {
-            api.send(Command::Say { body: line });
+            api.send(Command::Say {
+                body: line,
+                team: false,
+            });
         }
         if let Ok(name) = std::env::var("TOL_RECRUIT") {
             let mut troops = Troops::default();
@@ -1539,111 +1705,12 @@ fn dev_army_hooks(session: Res<Session>, api: Res<Api>, mut step: Local<u8>) {
     }
 }
 
-const CHAT_LINES: [&str; 4] = ["Hello!", "Peace?", "Good luck", "Need allies"];
-
-/// The left-hand world panel: territory ranking, recent chat with canned lines (text entry is not built yet),
-/// and alliance offers waiting for an answer.
-fn rebuild_world_panel(
-    mut commands: Commands,
-    open: Res<WorldPanel>,
-    session: Res<Session>,
-    panel: Query<Entity, With<WorldRoot>>,
-    mut last: Local<(bool, u64)>,
-) {
-    let key = (open.0, session.state.revision);
-    if *last == key {
-        return;
-    }
-    *last = key;
-    for e in &panel {
-        commands.entity(e).despawn();
-    }
-    if !open.0 {
-        return;
-    }
-    let social = &session.state.social;
-    commands
-        .spawn((
-            WorldRoot,
-            Node {
-                position_type: PositionType::Absolute,
-                top: Val::Px(BAR_H),
-                left: Val::Px(0.0),
-                bottom: Val::Px(0.0),
-                width: Val::Px(PANEL_W),
-                padding: UiRect::all(Val::Px(10.0)),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(6.0),
-                overflow: Overflow::clip(),
-                ..default()
-            },
-            BackgroundColor(PANEL_BG),
-        ))
-        .with_children(|p| {
-            text_line(p, "Territory ranking", 16.0, INK);
-            match &social.board {
-                Some(board) => {
-                    for e in &board.entries {
-                        text_line(
-                            p,
-                            format!("{}. {}  -  {}", e.rank, e.name, e.score),
-                            13.0,
-                            DIM,
-                        );
-                    }
-                    if let Some(me) = &board.me {
-                        text_line(p, format!("You: #{}  -  {}", me.rank, me.score), 13.0, INK);
-                    }
-                }
-                None => text_line(p, "(not loaded)", 13.0, DIM),
-            }
-            if !social.offers.is_empty() {
-                text_line(p, "Alliance offers", 16.0, INK);
-                for offer in &social.offers {
-                    if offer.status != "pending" {
-                        continue;
-                    }
-                    button(
-                        p,
-                        Action::AcceptOffer(offer.id),
-                        true,
-                        &format!("Accept {}h pact", offer.term_hours),
-                        Some(format!(
-                            "from {}",
-                            &offer.proposer_player_id.to_string()[..8]
-                        )),
-                        Val::Percent(100.0),
-                    );
-                }
-            }
-            text_line(p, "World chat", 16.0, INK);
-            for m in social.chat.iter().rev().take(6).rev() {
-                let who = social
-                    .board
-                    .as_ref()
-                    .and_then(|b| b.entries.iter().find(|e| e.player_id == m.sender_player_id))
-                    .map_or_else(
-                        || m.sender_player_id.to_string()[..6].to_string(),
-                        |e| e.name.clone(),
-                    );
-                text_line(p, format!("{who}: {}", m.body), 13.0, DIM);
-            }
-            p.spawn(Node {
-                flex_wrap: FlexWrap::Wrap,
-                column_gap: Val::Px(8.0),
-                row_gap: Val::Px(8.0),
-                ..default()
-            })
-            .with_children(|row| {
-                for line in CHAT_LINES {
-                    button(row, Action::Say(line), true, line, None, Val::Percent(48.0));
-                }
-            });
-        });
-}
-
 /// Props that were harvested stay hidden until the server says they have grown back.
-fn hide_depleted(session: Res<Session>, mut props: Query<(&crate::art::Prop, &mut Visibility)>) {
+fn hide_depleted(
+    session: Res<Session>,
+    hidden: Res<crate::workers::HiddenProps>,
+    mut props: Query<(&crate::art::Prop, &mut Visibility)>,
+) {
     let now = session.state.server_now();
     let gone = |tile: (i32, i32), index: u8| {
         session
@@ -1653,7 +1720,11 @@ fn hide_depleted(session: Res<Session>, mut props: Query<(&crate::art::Prop, &mu
             .any(|d| (d.q, d.r, d.prop) == (tile.0, tile.1, index) && d.respawn_at > now)
     };
     for (prop, mut visibility) in &mut props {
-        let want = if gone(prop.tile, prop.index) {
+        let taken = hidden
+            .0
+            .iter()
+            .any(|(k, _)| *k == (prop.tile.0, prop.tile.1, prop.index));
+        let want = if taken || gone(prop.tile, prop.index) {
             Visibility::Hidden
         } else {
             Visibility::Inherited

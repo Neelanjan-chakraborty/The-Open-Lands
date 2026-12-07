@@ -394,6 +394,8 @@ Shared response `economy` object:
 | `DELETE /api/v1/buildings/{id}` | Demolish a completed building (50% refund of everything spent on it). `409 BUILDING_BUSY` while it has construction in progress |
 | `POST /api/v1/buildings` | Queue a build: `{ "kind": "farm", "q": 1, "r": 2 }` → `201 { "item", "economy" }` |
 | `POST /api/v1/buildings/{id}/upgrade` | Queue a building upgrade → `201 { "item", "economy" }` |
+| `POST /api/v1/buildings/{id}/move` | Put a finished building on another tile of your land: `{ "q", "r" }` → the economy snapshot. Same placement rules as a new building; free; refused (`409`) for outposts or a building being upgraded |
+| `POST /api/v1/buildings/{id}/move` | Put a finished building on another tile of your land: `{ "q", "r" }` → the economy snapshot. Same placement rules as a new building, free; `409` for an outpost or a building being upgraded |
 | `POST /api/v1/settlements/me/upgrade` | Queue a settlement upgrade → `201 { "item", "economy" }` |
 | `POST /api/v1/settlements/me/relocate` | **Superseded.** A homeland is permanent and fixed, so this always answers `409 HOMELAND_FIXED` (kept for client compatibility) |
 | `GET /api/v1/construction` | Pending queue |
@@ -502,7 +504,7 @@ Scoring caps wins against the same opponent at 3 per day. The 7-day `GET /leader
 | Endpoint | Purpose |
 | --- | --- |
 | `POST /api/v1/chat/messages` | `{ "channel": {"type":"global"} \| {"type":"kingdom"} \| {"type":"direct","player_id"}, "body" }` |
-| `GET /api/v1/chat/messages?channel=global\|kingdom\|direct&player_id=&after=&limit=` | Oldest first; only participants can read a channel |
+| `GET /api/v1/chat/messages?channel=global\|kingdom\|direct&player_id=&after=&limit=` | Oldest first; only participants can read a channel. Each message carries `sender_name` (display name) |
 | `POST /api/v1/chat/messages/{id}/report` | `{ "reason"? }` |
 
 Messages are 1-280 plain characters, at most 5 per 10 seconds per player. Several distinct reporters within an hour auto-mute the sender for an hour; `WorldService::mute_player` is the moderation hook for tools. Errors: `CHAT_BODY_INVALID`, `CHAT_RATE_LIMITED`, `CHAT_MUTED`, `CHAT_FORBIDDEN`, `MESSAGE_NOT_FOUND`, `ALREADY_REPORTED`.
@@ -609,7 +611,7 @@ curl -s -X POST http://localhost:8080/api/v1/territory/claims \
 Props (trees, bushes, rocks, ore, crops) come from the world seed (`tol-core::props`), so the server stores only what has
 been taken.
 
-- `POST /harvest` `{ q, r, prop }` — gather the `prop`-th prop of a tile you own. Returns `{ gained, economy }` like
+- `POST /harvest` `{ q, r, prop }` — gather the `prop`-th prop of a tile you own, or of free (unowned) land within 6 tiles of your capital. Returns `{ gained, economy }` like
   `/economy/collect`. A tree gives 15 wood (back in 4 h), a bush or crop food, a rock stone, an ore rock gold (back in
   24 h). Errors: `403 TILE_NOT_OWNED`, `422 NOT_HARVESTABLE`, `409 PROP_DEPLETED`, `409 STORAGE_FULL`, `422 INVALID_LOCATION`.
 - `GET /harvested?q=&r=&radius=` — props near a tile that have not grown back, with `respawn_at`.

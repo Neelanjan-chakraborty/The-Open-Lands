@@ -729,8 +729,24 @@ impl WorldService {
             (hub, (config.width.min(config.height) / 2 - 8).max(8), true),
             (AxialCoord::new(0, 0), max_radius, false),
         ];
-        for (origin, radius, need_meadow) in passes {
-            for coord in hex::spiral(origin, radius) {
+        // The starter camps come first (nearest to the hub first): each has a ring of trees, rocks, ore and
+        // berries within reach, so a new settlement can earn what it needs to expand.
+        let mut camps = tol_core::props::camp_centres(&config);
+        camps.sort_by_key(|c| hex::distance(*c, hub));
+        let candidates = camps
+            .into_iter()
+            .map(|c| (c, true))
+            .chain(
+                passes
+                    .into_iter()
+                    .flat_map(|(origin, radius, need_meadow)| {
+                        hex::spiral(origin, radius)
+                            .into_iter()
+                            .map(move |c| (c, need_meadow))
+                    }),
+            );
+        {
+            for (coord, need_meadow) in candidates {
                 let roomy = hex::spiral(coord, rules::STARTING_TERRITORY_RADIUS)
                     .into_iter()
                     .all(|tile_coord| {

@@ -122,6 +122,13 @@ pub struct BuildRequest {
     pub r: i32,
 }
 
+/// Put a finished building down on another tile of your land.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MoveBuildingRequest {
+    pub q: i32,
+    pub r: i32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConstructionResponse {
     pub item: QueueItemDto,

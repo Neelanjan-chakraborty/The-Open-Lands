@@ -32,6 +32,9 @@ pub struct ChatMessageDto {
     /// For alliance proposals and responses: the proposal or alliance id.
     pub ref_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
+    /// The sender's display name (filled when listing messages).
+    #[serde(default)]
+    pub sender_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

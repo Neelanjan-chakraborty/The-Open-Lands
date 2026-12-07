@@ -46,9 +46,17 @@ pub enum Command {
         q: i32,
         r: i32,
     },
+    /// Put a finished building down on another tile of my land.
+    MoveBuilding {
+        id: uuid::Uuid,
+        q: i32,
+        r: i32,
+    },
     /// Say something in the world chat.
     Say {
         body: String,
+        /// To my kingdom instead of everyone.
+        team: bool,
     },
     /// Accept an alliance offer.
     AcceptOffer {
@@ -76,7 +84,12 @@ pub enum Command {
 #[derive(Default, Clone)]
 pub struct Social {
     pub chat: Vec<tol_protocol::ChatMessageDto>,
-    pub board: Option<tol_protocol::LeaderboardResponse>,
+    /// My kingdom's chat; `None` when I have no kingdom (the server refuses the channel).
+    pub team_chat: Option<Vec<tol_protocol::ChatMessageDto>>,
+    /// Territory, economy and combat boards (top ten and my own row), in that order.
+    pub boards: Vec<tol_protocol::LeaderboardResponse>,
+    /// The latest world chronicle entries, newest first.
+    pub feed: Vec<tol_protocol::world_state::ChronicleEntryDto>,
     pub offers: Vec<tol_protocol::AllianceProposalDto>,
 }
 
@@ -88,6 +101,7 @@ pub struct ApiState {
     pub username: String,
     /// My capital tile.
     pub home: Option<(i32, i32)>,
+    pub player_id: Option<uuid::Uuid>,
     pub economy: Option<EconomySnapshotResponse>,
     /// My armies.
     pub armies: Vec<ArmyDto>,
@@ -406,21 +420,51 @@ fn sign_in(http: &mut Http, shared: &Arc<Mutex<ApiState>>) -> Result<(), Failure
     Ok(())
 }
 
-/// Chat, the territory leaderboard and alliance offers; whatever fails to load is simply left empty.
-fn read_social(http: &Http) -> Social {
+/// Chat, the leaderboards, the chronicle and alliance offers; whatever fails to load is simply left empty. The
+/// slow-moving parts (boards, chronicle) are read every third call and otherwise carried over from `previous`.
+fn read_social(http: &Http, previous: &Social) -> Social {
+    static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let slow = CALLS
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        .is_multiple_of(3)
+        || previous.boards.is_empty();
     let chat: Option<tol_protocol::MessagesResponse> = http
-        .call("GET", "/chat/messages?channel=global&limit=8", None)
+        .call("GET", "/chat/messages?channel=global&limit=30", None)
         .ok();
-    let board: Option<tol_protocol::LeaderboardResponse> = http
-        .call("GET", "/leaderboards/territory?limit=5", None)
+    let team: Option<tol_protocol::MessagesResponse> = http
+        .call("GET", "/chat/messages?channel=kingdom&limit=30", None)
         .ok();
     let alliances: Option<tol_protocol::AlliancesResponse> =
         http.call("GET", "/alliances", None).ok();
+    let (boards, feed) = if slow {
+        let boards = ["territory", "economy", "combat"]
+            .iter()
+            .filter_map(|b| {
+                http.call::<tol_protocol::LeaderboardResponse>(
+                    "GET",
+                    &format!("/leaderboards/{b}?limit=10"),
+                    None,
+                )
+                .ok()
+            })
+            .collect();
+        let feed: Option<tol_protocol::world_state::ChronicleResponse> =
+            http.call("GET", "/chronicle?limit=30", None).ok();
+        (boards, feed.map(|f| f.entries).unwrap_or_default())
+    } else {
+        (previous.boards.clone(), previous.feed.clone())
+    };
     Social {
         chat: chat.map(|c| c.messages).unwrap_or_default(),
-        board,
+        team_chat: team.map(|c| c.messages),
+        boards,
+        feed,
         offers: alliances.map(|a| a.proposals).unwrap_or_default(),
     }
+}
+
+fn previous_social(shared: &Arc<Mutex<ApiState>>) -> Social {
+    shared.lock().map(|s| s.social.clone()).unwrap_or_default()
 }
 
 /// Read my settlement (founding one on the first run), economy and territory.
@@ -446,6 +490,7 @@ fn refresh(http: &Http, shared: &Arc<Mutex<ApiState>>, full: bool) -> Result<(),
         let territory: TerritoryResponse = http.call("GET", "/territory", None)?;
         set(shared, |s| {
             s.home = Some((home.q, home.r));
+            s.player_id = Some(home.player_id.as_uuid());
             s.territory = territory.tiles.iter().map(|t| (t.q, t.r)).collect();
         });
     }
@@ -465,7 +510,7 @@ fn refresh(http: &Http, shared: &Arc<Mutex<ApiState>>, full: bool) -> Result<(),
         http.call("GET", &format!("/traffic?q={q}&r={r}&radius=30"), None)
             .ok()
     });
-    let social = read_social(http);
+    let social = read_social(http, &previous_social(shared));
     set(shared, |s| {
         s.traffic = traffic.map(|t| t.tiles).unwrap_or_default();
         s.depleted = depleted.map(|d| d.props).unwrap_or_default();
@@ -488,6 +533,16 @@ fn handle(http: &Http, shared: &Arc<Mutex<ApiState>>, command: Command) -> Resul
                 s.message = Some(format!("Started building a {kind:?} at {q},{r}"));
             });
         }
+        Command::MoveBuilding { id, q, r } => {
+            let body = serde_json::to_value(tol_protocol::economy::MoveBuildingRequest { q, r })
+                .map_err(Failure::net)?;
+            let economy: EconomySnapshotResponse =
+                http.call("POST", &format!("/buildings/{id}/move"), Some(body))?;
+            set(shared, |s| {
+                s.set_economy(economy);
+                s.message = Some(format!("Moved the building to {q},{r}"));
+            });
+        }
         Command::Claim { q, r } => {
             let body = serde_json::to_value(ClaimTileRequest { q, r }).map_err(Failure::net)?;
             let done: ClaimTileResponse = http.call("POST", "/territory/claims", Some(body))?;
@@ -499,19 +554,23 @@ fn handle(http: &Http, shared: &Arc<Mutex<ApiState>>, command: Command) -> Resul
                 s.message = Some(format!("Claimed ({q}, {r}) for {} gold", done.gold_spent));
             });
         }
-        Command::Say { body } => {
+        Command::Say { body, team } => {
             let body = serde_json::to_value(tol_protocol::PostMessageRequest {
-                channel: tol_protocol::ChatChannelDto::Global,
+                channel: if team {
+                    tol_protocol::ChatChannelDto::Kingdom
+                } else {
+                    tol_protocol::ChatChannelDto::Global
+                },
                 body,
             })
             .map_err(Failure::net)?;
             let _: Value = http.call("POST", "/chat/messages", Some(body))?;
-            let social = read_social(http);
+            let social = read_social(http, &previous_social(shared));
             set(shared, |s| s.social = social);
         }
         Command::AcceptOffer { id } => {
             let _: Value = http.call("POST", &format!("/alliances/proposals/{id}/accept"), None)?;
-            let social = read_social(http);
+            let social = read_social(http, &previous_social(shared));
             set(shared, |s| {
                 s.social = social;
                 s.message = Some("Alliance formed".into());

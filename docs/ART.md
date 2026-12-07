@@ -85,7 +85,7 @@ Total game art: about 4.7 MB in `client/android-game/assets/`. Credits spent on 
 - Reveal (`bake.rs`, `Fade` in art.rs): see "Tile baking" below. Props, shadows, slab edges, buildings and units still fade in (props staggered by 0.35-0.95 s).
 - Collision zones (`world::Blockers`): props are placed only when baked ground exists, and only if their footprint (16% of drawn width) clears the middle of the tile, every building (radius 40% of its width), every unit (9 units) and previously placed props, including those of neighbouring tiles. A building or army appearing later (live mirror, showcase) removes the props under it. Buildings are 1.9 hexes wide and units 0.12 scale (was 1.5 / 0.17).
 - Camera: zoom eases toward a target and stays anchored on the cursor or between the fingers; mouse wheel, trackpad pinch, +/- keys, touch pinch; a released drag glides to a stop. It is smooth 2D zoom/pan, not a tilted perspective camera.
-- Not done yet: tapping a tile, animals and UI icons in the HUD, team colour on the white sashes, attack animations when armies fight, and watching all animations in motion.
+- Not done yet: tapping a tile, animals and UI icons in the HUD (done in `hud.rs` with the three icon sheets; panel, button and screen art still placeholders), team colour on the white sashes, attack animations when armies fight, and watching all animations in motion.
 
 Total game art: about 4.2 MB in `client/android-game/assets/`.
 

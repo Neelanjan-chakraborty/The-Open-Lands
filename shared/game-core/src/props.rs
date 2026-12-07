@@ -162,28 +162,160 @@ pub fn tile_props(config: &WorldConfig, coord: AxialCoord) -> Vec<PlacedProp> {
             })
             .collect()
     };
-    visual::props_for_tile(config.seed, coord.q, coord.r, candidates.len(), density, 3)
-        .into_iter()
-        .enumerate()
-        .filter_map(|(i, placed)| {
-            let def = &candidates[placed.choice];
-            let woody = matches!(
-                def.class,
-                PropClass::Tree | PropClass::Bush | PropClass::Crop
-            );
-            let towards_water = water_dirs
-                .iter()
-                .any(|(wx, wy)| placed.dx * wx + placed.dy * wy > 0.05);
-            (!(woody && towards_water)).then_some(PlacedProp {
-                index: i as u8,
-                def,
-                dx: placed.dx,
-                dy: placed.dy,
-                mirror: placed.mirror,
-                scale: placed.scale,
+    let mut placed_props: Vec<PlacedProp> =
+        visual::props_for_tile(config.seed, coord.q, coord.r, candidates.len(), density, 3)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, placed)| {
+                let def = &candidates[placed.choice];
+                let woody = matches!(
+                    def.class,
+                    PropClass::Tree | PropClass::Bush | PropClass::Crop
+                );
+                let towards_water = water_dirs
+                    .iter()
+                    .any(|(wx, wy)| placed.dx * wx + placed.dy * wy > 0.05);
+                (!(woody && towards_water)).then_some(PlacedProp {
+                    index: i as u8,
+                    def,
+                    dx: placed.dx,
+                    dy: placed.dy,
+                    mirror: placed.mirror,
+                    scale: placed.scale,
+                })
             })
-        })
-        .collect()
+            .collect();
+    if !is_water {
+        placed_props.extend(camp_props(config.seed, coord));
+    }
+    placed_props
+}
+
+/// Spacing of the starter camps, in offset columns and rows: each camp is a capital site with a ring of resources
+/// around it, so a new settlement always has trees, rocks, ore and berries within a few steps.
+pub const CAMP_SPACING: i32 = 14;
+/// The groves stand this far from a camp's centre (outside the land that is claimed at the start).
+const GROVE_RINGS: [i32; 2] = [4, 5];
+
+/// The centre of the camp whose grove could reach `coord` (the nearest lattice point).
+#[must_use]
+pub fn camp_centre_for(coord: AxialCoord) -> AxialCoord {
+    let (col, row) = hex::to_offset(coord);
+    let half = CAMP_SPACING / 2;
+    let snap = |v: i32| ((v - half + half) / CAMP_SPACING) * CAMP_SPACING + half;
+    hex::from_offset(snap(col), snap(row))
+}
+
+/// Every camp centre of a world.
+#[must_use]
+pub fn camp_centres(config: &WorldConfig) -> Vec<AxialCoord> {
+    let half = CAMP_SPACING / 2;
+    let mut out = Vec::new();
+    let mut row = half;
+    while row < config.height {
+        let mut col = half;
+        while col < config.width {
+            out.push(hex::from_offset(col, row));
+            col += CAMP_SPACING;
+        }
+        row += CAMP_SPACING;
+    }
+    out
+}
+
+fn mix(seed: i64, q: i32, r: i32, salt: u64) -> u64 {
+    let mut x = (seed as u64) ^ salt.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    x ^= (q as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x ^= (r as u64).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x ^= x >> 27;
+    x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
+}
+
+const GROVE_TREES: [PropDef; 3] = [
+    p("trees/oak", PropClass::Tree),
+    p("trees/birch", PropClass::Tree),
+    p("trees/apple_tree", PropClass::Tree),
+];
+const GROVE_BUSHES: [PropDef; 2] = [
+    p("plants/bush", PropClass::Bush),
+    p("plants/flowering_bush", PropClass::Bush),
+];
+const GROVE_ROCKS: [PropDef; 3] = [
+    p("rocks/granite_boulder", PropClass::Rock),
+    p("rocks/rock_pile", PropClass::Rock),
+    p("rocks/mossy_boulder", PropClass::Rock),
+];
+const GROVE_ORE: PropDef = p("rocks/iron_ore", PropClass::Ore);
+
+/// The starter groves: around each camp centre the land at distance 4 and 5 is split into six sectors, two of
+/// trees, two of berry bushes and two of rock (with iron ore among it). Water tiles carry none (the caller skips
+/// them), and the odd tile is left bare. Indices start at 200, clear of a tile's ordinary props.
+fn camp_props(seed: i64, coord: AxialCoord) -> Vec<PlacedProp> {
+    let centre = camp_centre_for(coord);
+    let distance = hex::distance(coord, centre);
+    if !GROVE_RINGS.contains(&distance) {
+        return Vec::new();
+    }
+    let (cx, cy) = hex::hex_to_pixel(centre, 1.0);
+    let (x, y) = hex::hex_to_pixel(coord, 1.0);
+    let angle = (y - cy).atan2(x - cx) + std::f32::consts::PI;
+    let sector = ((angle / std::f32::consts::FRAC_PI_3) as usize).min(5);
+    let h = mix(seed, coord.q, coord.r, 0x00C0_FFEE);
+    if h % 100 >= 62 {
+        return Vec::new();
+    }
+    let place = |k: u8, def: &'static PropDef, salt: u64| {
+        let g = mix(seed, coord.q, coord.r, salt);
+        let unit = |shift: u32| ((g >> shift) & 0xFFFF) as f32 / 65_535.0;
+        PlacedProp {
+            index: 200 + k,
+            def,
+            dx: (unit(0) - 0.5) * 1.1,
+            dy: (unit(16) - 0.5) * 1.1,
+            mirror: (g >> 40) & 1 == 1,
+            scale: 0.9 + unit(32) * 0.25,
+        }
+    };
+    let pick = |defs: &'static [PropDef], salt: u64| {
+        &defs[(mix(seed, coord.q, coord.r, salt) % defs.len() as u64) as usize]
+    };
+    let mut out = Vec::new();
+    match sector {
+        0 | 3 => {
+            for k in 0..3 {
+                out.push(place(
+                    k,
+                    pick(&GROVE_TREES, 10 + u64::from(k)),
+                    20 + u64::from(k),
+                ));
+            }
+        }
+        2 | 5 => {
+            for k in 0..3 {
+                out.push(place(
+                    k,
+                    pick(&GROVE_BUSHES, 30 + u64::from(k)),
+                    40 + u64::from(k),
+                ));
+            }
+        }
+        _ => {
+            for k in 0..2 {
+                out.push(place(
+                    k,
+                    pick(&GROVE_ROCKS, 50 + u64::from(k)),
+                    60 + u64::from(k),
+                ));
+            }
+            if h.is_multiple_of(3) {
+                out.push(place(2, &GROVE_ORE, 70));
+            }
+        }
+    }
+    out
 }
 
 /// What harvesting a prop gives, and how long it stays gone.
@@ -194,6 +326,21 @@ pub struct Yield {
     pub regrow_seconds: i64,
     /// Short verb for the button.
     pub verb: &'static str,
+}
+
+/// How many harvestable props of each resource (wood, stone, gold, food: `ResourceKind::index` order) stand
+/// within `radius` tiles of `centre`: what a new settlement has to work with nearby.
+#[must_use]
+pub fn nearby_supply(config: &WorldConfig, centre: AxialCoord, radius: i32) -> [usize; 4] {
+    let mut counts = [0; 4];
+    for coord in hex::spiral(centre, radius) {
+        for prop in tile_props(config, coord) {
+            if let Some(y) = yield_of(prop.def.class) {
+                counts[y.resource.index()] += 1;
+            }
+        }
+    }
+    counts
 }
 
 #[must_use]
@@ -280,7 +427,11 @@ mod tests {
                 };
                 if g.terrain == TerrainType::Plains && in_clearing(config.seed, coord.q, coord.r) {
                     meadow += 1;
-                    meadow_props += tile_props(&config, coord).len();
+                    // the starter groves (index 200 and up) are deliberate; the clearing itself is what is measured
+                    meadow_props += tile_props(&config, coord)
+                        .iter()
+                        .filter(|p| p.index < 200)
+                        .count();
                 }
                 if g.terrain == TerrainType::Forest {
                     wood += 1;
@@ -291,6 +442,53 @@ mod tests {
         assert!(meadow > 100);
         assert!((meadow_props as f64) / f64::from(meadow) < 0.15);
         assert!((wood_props as f64) / f64::from(wood) > 1.0);
+    }
+
+    #[test]
+    #[ignore = "prints how much a settlement finds within reach; run with --nocapture"]
+    fn measure_nearby_supply() {
+        let config = WorldConfig::default();
+        let mut buckets = [[0usize; 4]; 0].to_vec();
+        for step in 0..400 {
+            let coord = hex::from_offset(20 + (step * 7) % 200, 20 + (step * 13) % 200);
+            buckets.push(nearby_supply(&config, coord, 6));
+        }
+        for k in 0..4 {
+            let mut v: Vec<usize> = buckets.iter().map(|b| b[k]).collect();
+            v.sort_unstable();
+            println!(
+                "resource {k}: p10 {} p25 {} median {} p75 {}",
+                v[v.len() / 10],
+                v[v.len() / 4],
+                v[v.len() / 2],
+                v[v.len() * 3 / 4]
+            );
+        }
+    }
+
+    #[test]
+    fn every_camp_on_land_has_all_four_resources_within_reach() {
+        let config = WorldConfig::default();
+        let (mut land, mut stocked) = (0, 0);
+        for centre in camp_centres(&config) {
+            let Some(g) = worldgen::generate_tile(&config, centre) else {
+                continue;
+            };
+            if !g.terrain.is_claimable() {
+                continue;
+            }
+            land += 1;
+            // [food, wood, stone, gold]
+            let s = nearby_supply(&config, centre, 6);
+            if s[0] >= 3 && s[1] >= 3 && s[2] >= 3 && s[3] >= 1 {
+                stocked += 1;
+            }
+        }
+        assert!(land > 100, "{land} camps on land");
+        assert!(
+            stocked * 10 >= land * 8,
+            "{stocked} of {land} camps are stocked"
+        );
     }
 
     #[test]

@@ -281,7 +281,7 @@ impl Default for MilitaryConfig {
             supply_per_settlement_level: 8,
             max_recruit_per_order: 100,
             recruit_cooldown_seconds: 10,
-            max_move_distance: 12,
+            max_move_distance: 256,
             seconds_per_tile: 600,
             battle_cooldown_seconds: 600,
             militia_per_level: 4,
@@ -333,7 +333,7 @@ impl MilitaryConfig {
         if self.max_recruit_per_order <= 0
             || self.recruit_cooldown_seconds < 0
             || self.max_move_distance <= 0
-            || self.max_move_distance > 64
+            || self.max_move_distance > 512
             || self.seconds_per_tile <= 0
             || self.battle_cooldown_seconds < 0
             || self.militia_per_level < 0
@@ -1011,7 +1011,7 @@ mod tests {
         let mut value = serde_json::to_value(EconomyConfig::default()).unwrap();
         value.as_object_mut().unwrap().remove("military");
         let parsed = EconomyConfig::from_json(&value.to_string()).unwrap();
-        assert_eq!(parsed.military.max_move_distance, 12);
+        assert_eq!(parsed.military.max_move_distance, 256);
 
         value["military"] = serde_json::to_value(MilitaryConfig {
             plunder_percent: 101,

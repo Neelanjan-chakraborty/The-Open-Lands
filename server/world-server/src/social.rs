@@ -86,6 +86,8 @@ pub struct ChatRow {
     pub body: String,
     pub ref_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
+    #[sqlx(default)]
+    pub sender_name: Option<String>,
 }
 
 const CHAT_COLUMNS: &str =
@@ -229,9 +231,11 @@ impl WorldService {
         let mut tx = self.pool().begin().await?;
         let (channel, ..) = self.channel_for(&mut tx, viewer.as_uuid(), &target).await?;
         let mut rows = sqlx::query_as::<_, ChatRow>(
-            "SELECT id, channel, kind, sender_player_id, recipient_player_id, body, ref_id, created_at \
-             FROM chat_messages WHERE world_id = $1 AND channel = $2 AND ($3::bigint IS NULL OR id > $3) \
-             ORDER BY id DESC LIMIT $4",
+            "SELECT m.id, m.channel, m.kind, m.sender_player_id, m.recipient_player_id, m.body, m.ref_id, \
+                    m.created_at, p.display_name AS sender_name \
+             FROM chat_messages m LEFT JOIN players p ON p.id = m.sender_player_id \
+             WHERE m.world_id = $1 AND m.channel = $2 AND ($3::bigint IS NULL OR m.id > $3) \
+             ORDER BY m.id DESC LIMIT $4",
         )
         .bind(self.record().id)
         .bind(&channel)

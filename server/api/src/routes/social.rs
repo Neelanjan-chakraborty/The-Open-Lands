@@ -33,6 +33,7 @@ fn message(row: ChatRow) -> ChatMessageDto {
         body: row.body,
         ref_id: row.ref_id,
         created_at: row.created_at,
+        sender_name: row.sender_name,
     }
 }
 

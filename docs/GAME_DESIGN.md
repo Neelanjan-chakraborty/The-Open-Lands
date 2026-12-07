@@ -167,6 +167,10 @@ into a faint path that grows clearer with use and fades when abandoned.
 Changing the generator changes terrain for a given seed: a world created earlier keeps its cached tiles but the client
 would draw the new terrain, so start a fresh world (`WORLD_NAME`) after pulling a generator change.
 
+## Starter camps and the crew
+
+Capitals are founded on starter camps, a lattice of sites 14 tiles apart, each with a ring of trees, berry bushes, rocks and iron ore at distance 4 to 5, so every new settlement can earn wood, food, stone and gold from the start. Harvesting is allowed on your own land and on free land within 6 tiles of your capital. The town hall's builders do the work: they walk out, gather, carry the load to the town hall and deliver it (the delivery is what the server pays), and they build whatever is under construction. Armies march anywhere on the map (up to 256 tiles per order).
+
 ## Builders and training buildings
 
 The Town Hall produces builders, never troops. The number of builders is how many constructions or upgrades can run at once: `max_queue_items` (2) at settlement level 1, plus `builders_per_level` (1) for each level above. Troops come from buildings that builders construct: Barracks (spearmen), Archery Range (archers) and Stable (cavalry); an Outpost only adds militia. A damaged or unfinished training building cannot train. Training is still instant apart from the recruit cooldown, supply cap and cost; per-building training queues and level bonuses are not built yet. Their art is borrowed from the Outpost, Storehouse and Lumberyard until modelled.

@@ -104,7 +104,9 @@ struct WorkerActionMeta {
 }
 
 /// How much bigger than a normal building the town hall is drawn.
-pub const TOWNHALL_SCALE: f32 = 1.8;
+pub const TOWNHALL_SCALE: f32 = 1.15;
+/// Its collision circle, like `building_radius` for the others.
+pub const TOWNHALL_RADIUS: f32 = 26.0;
 
 /// One action of the worker (idle, building, food, woodcutting, mining, fighting, hunting, walk) in one facing, as three
 /// layers: the base (the costume's cyan turned neutral), the player-colour layer and the logo slot.
@@ -820,6 +822,34 @@ pub fn team_colour(index: usize) -> Color {
 pub struct WorkerVisual;
 
 impl Art {
+    /// The finished building's picture for a shop card: the atlas image and the rectangle of its "built" cell.
+    pub fn building_portrait(
+        &self,
+        kind: tol_model::BuildingKind,
+    ) -> Option<(Handle<Image>, Rect)> {
+        let b = self.buildings.get(kind.name())?;
+        let row = self.building_states.iter().position(|s| s == "built")?;
+        let (cw, ch) = (b.meta.cell[0], b.meta.cell[1]);
+        Some((
+            b.base.clone(),
+            Rect::new(0.0, row as f32 * ch, cw, (row + 1) as f32 * ch),
+        ))
+    }
+
+    /// A worker's portrait for the town hall's builder tiles: the idle frame's base and player-colour layers and the
+    /// rectangle of the first frame.
+    pub fn worker_portrait(&self) -> Option<(Handle<Image>, Handle<Image>, Rect)> {
+        let clip = self
+            .worker
+            .get(&("idle".to_string(), "front".to_string()))?;
+        let m = &clip.meta;
+        Some((
+            clip.base.clone(),
+            clip.team.clone(),
+            Rect::new(0.0, 0.0, m.frame_w as f32, m.frame_h as f32),
+        ))
+    }
+
     pub fn has_worker(&self, action: &str, facing: &str) -> bool {
         self.worker
             .contains_key(&(action.to_string(), facing.to_string()))
@@ -839,10 +869,8 @@ pub fn attach_worker(
     team: Color,
     mirror: bool,
     instant: bool,
-) -> bool {
-    let Some(clip) = art.worker.get(&(action.to_string(), facing.to_string())) else {
-        return false;
-    };
+) -> Option<Entity> {
+    let clip = art.worker.get(&(action.to_string(), facing.to_string()))?;
     let m = clip.meta.clone();
     let (fw, fh) = (m.frame_w as f32, m.frame_h as f32);
     let size = Vec2::new(fw, fh) * UNIT_SCALE;
@@ -909,7 +937,7 @@ pub fn attach_worker(
         fw * UNIT_SCALE * 0.75,
         0.75,
     );
-    true
+    Some(base)
 }
 
 /// Draw the settlement's town hall standing at `centre` (the capital tile), with the player's colour on the flag,
@@ -961,6 +989,22 @@ pub fn spawn_townhall(
     commands
         .entity(root)
         .add_children(&[team_layer, logo_layer]);
+    // Selection outline, like every other building: copies of the picture nudged around it, behind it.
+    for k in 0..8 {
+        let a = k as f32 * std::f32::consts::FRAC_PI_4;
+        let mut sprite = layer(&t.base, Color::srgb(1.0, 0.93, 0.55));
+        sprite.color = Color::srgb(1.0, 0.93, 0.55);
+        let outline = commands
+            .spawn((
+                sprite,
+                anchor,
+                Transform::from_xyz(a.cos() * 1.3, a.sin() * 1.3, -0.0005),
+                Visibility::Hidden,
+                SelectOutline,
+            ))
+            .id();
+        commands.entity(root).add_child(outline);
+    }
     Some(root)
 }
 

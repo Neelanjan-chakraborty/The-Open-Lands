@@ -293,7 +293,7 @@ impl WorldService {
         if tile_id == settled.settlement_tile_id {
             return Err(EconomyError::TileOccupied);
         }
-        self.check_footprint(&mut settled, player_id, &pending, kind, coord)
+        self.check_footprint(&mut settled, player_id, &pending, kind, coord, None)
             .await?;
 
         let def = economy
@@ -372,6 +372,7 @@ impl WorldService {
         pending: &[(QueueItem, ResourceCost)],
         kind: BuildingKind,
         coord: AxialCoord,
+        moving: Option<BuildingId>,
     ) -> Result<(), EconomyError> {
         use tol_core::placement::{self, Blocked, TileInfo};
         let footprint = placement::footprint(kind, coord);
@@ -404,6 +405,7 @@ impl WorldService {
         let mut others: Vec<(BuildingKind, AxialCoord)> = settled
             .buildings
             .iter()
+            .filter(|b| Some(b.id) != moving)
             .map(|b| (b.kind, AxialCoord::new(b.q, b.r)))
             .collect();
         others.extend(pending.iter().filter_map(|(item, _)| {
@@ -486,6 +488,93 @@ impl WorldService {
             return Err(EconomyError::OutpostLimit);
         }
         Ok(())
+    }
+
+    /// Pick a finished building up and put it down on another tile of your land. It must obey the same placement
+    /// rules as a new building (ownership, terrain, footprint, the gap to every other building), it cannot be in
+    /// the middle of an upgrade, and outposts stay where their resource is.
+    pub async fn move_building(
+        &self,
+        player_id: PlayerId,
+        building_id: BuildingId,
+        to: AxialCoord,
+    ) -> Result<EconomySnapshot, EconomyError> {
+        if !worldgen::contains(&self.config(), to) {
+            return Err(EconomyError::InvalidLocation);
+        }
+        let mut settled = self.begin_settled(player_id).await?;
+        let pending = self
+            .pending_items(&mut settled.transaction, player_id)
+            .await?;
+        let building = settled
+            .buildings
+            .iter()
+            .find(|building| building.id == building_id)
+            .cloned()
+            .ok_or(EconomyError::BuildingNotFound)?;
+        if building.kind == BuildingKind::Outpost
+            || pending
+                .iter()
+                .any(|(item, _)| item.building_id == Some(building_id))
+        {
+            return Err(EconomyError::AlreadyQueued);
+        }
+        let tile: Option<(i64, i16, Option<Uuid>)> = sqlx::query_as(
+            "SELECT id, terrain, owner_player_id FROM world_tiles \
+             WHERE world_id = $1 AND q = $2 AND r = $3 FOR UPDATE",
+        )
+        .bind(self.record().id)
+        .bind(to.q)
+        .bind(to.r)
+        .fetch_optional(&mut *settled.transaction)
+        .await?;
+        let (tile_id, terrain, owner) = tile.ok_or(EconomyError::InvalidLocation)?;
+        if owner != Some(player_id.as_uuid()) {
+            return Err(EconomyError::TileNotOwned);
+        }
+        let terrain = TerrainType::from_code(terrain).ok_or(EconomyError::InvalidLocation)?;
+        if !terrain.is_claimable() {
+            return Err(EconomyError::Water);
+        }
+        if tile_id == settled.settlement_tile_id {
+            return Err(EconomyError::TileOccupied);
+        }
+        self.check_footprint(
+            &mut settled,
+            player_id,
+            &pending,
+            building.kind,
+            to,
+            Some(building_id),
+        )
+        .await?;
+        let moved = sqlx::query("UPDATE buildings SET tile_id = $2 WHERE id = $1")
+            .bind(building_id.as_uuid())
+            .bind(tile_id)
+            .execute(&mut *settled.transaction)
+            .await;
+        match moved {
+            Ok(_) => {}
+            Err(error) if is_unique_violation(&error) => return Err(EconomyError::TileOccupied),
+            Err(error) => return Err(error.into()),
+        }
+        self.event(
+            &mut settled.transaction,
+            player_id,
+            "building.moved",
+            json!({
+                "building_id": building_id,
+                "building": building.kind.name(),
+                "from": { "q": building.q, "r": building.r },
+                "to": { "q": to.q, "r": to.r },
+            }),
+        )
+        .await?;
+        // reload the building list so the snapshot shows the new place
+        settled.buildings = load_buildings(&mut settled.transaction, player_id).await?;
+        let snapshot = self.snapshot_in(&mut settled, player_id).await?;
+        settled.transaction.commit().await?;
+        Ok(snapshot)
     }
 
     pub async fn queue_upgrade_building(

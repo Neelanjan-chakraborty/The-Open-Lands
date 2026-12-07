@@ -170,6 +170,46 @@ fn amount(snapshot: &tol_world::EconomySnapshot, kind: ResourceKind) -> i64 {
 }
 
 #[tokio::test]
+async fn a_finished_building_can_be_moved_within_the_rules() {
+    let Some(h) = harness(EconomyConfig::default()).await else {
+        eprintln!("DATABASE_URL not set; skipping");
+        return;
+    };
+    h.service
+        .queue_build(h.player, h.tile(0), BuildingKind::House)
+        .await
+        .unwrap();
+    h.warp(200.0).await;
+    let done = h.service.economy_snapshot(h.player).await.unwrap();
+    let house = done.buildings[0].id;
+    h.service
+        .queue_build(h.player, h.tile(2), BuildingKind::House)
+        .await
+        .unwrap();
+    h.warp(200.0).await;
+
+    // onto another building, or land that is not yours: refused
+    assert!(
+        h.service
+            .move_building(h.player, house, h.tile(2))
+            .await
+            .is_err()
+    );
+    let far = AxialCoord::new(h.center.q + 40, h.center.r);
+    assert!(h.service.move_building(h.player, house, far).await.is_err());
+
+    // onto free land of yours: it moves, the same building with the same level
+    let moved = h
+        .service
+        .move_building(h.player, house, h.tile(4))
+        .await
+        .unwrap();
+    let b = moved.buildings.iter().find(|b| b.id == house).unwrap();
+    assert_eq!((b.q, b.r), (h.tile(4).q, h.tile(4).r));
+    assert_eq!(h.events("building.moved").await, 1);
+}
+
+#[tokio::test]
 async fn build_complete_collect_and_upgrade_flow() {
     let Some(h) = harness(EconomyConfig::default()).await else {
         eprintln!("DATABASE_URL not set; skipping");
@@ -505,6 +545,36 @@ fn harvestable_near(centre: AxialCoord) -> (AxialCoord, u8, tol_core::props::Yie
                 .find_map(|p| tol_core::props::yield_of(p.def.class).map(|y| (c, p.index, y)))
         })
         .expect("a harvestable prop nearby")
+}
+
+#[tokio::test]
+async fn a_new_settlement_has_every_resource_within_reach_on_free_land() {
+    let Some(h) = harness(EconomyConfig::default()).await else {
+        return;
+    };
+    let config = h.service.config();
+    assert_eq!(
+        tol_core::props::camp_centre_for(h.center),
+        h.center,
+        "capitals are founded on the starter camps"
+    );
+    h.set_amounts(0, 0, 0, 0).await;
+    let mut seen = [false; 4];
+    for tile in hex::spiral(h.center, 6) {
+        for prop in tol_core::props::tile_props(&config, tile) {
+            let Some(y) = tol_core::props::yield_of(prop.def.class) else {
+                continue;
+            };
+            if seen[y.resource.index()] || prop.index < 200 {
+                continue;
+            }
+            // land outside the starting territory, nobody's: allowed within reach
+            if h.service.harvest(h.player, tile, prop.index).await.is_ok() {
+                seen[y.resource.index()] = true;
+            }
+        }
+    }
+    assert!(seen[0] && seen[1] && seen[2], "{seen:?}");
 }
 
 #[tokio::test]

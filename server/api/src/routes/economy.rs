@@ -97,6 +97,23 @@ pub async fn upgrade_building(
     Ok((StatusCode::CREATED, Json(construction_response(outcome))))
 }
 
+pub async fn move_building(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(request): Json<tol_protocol::economy::MoveBuildingRequest>,
+) -> Result<Json<EconomySnapshotResponse>, AppError> {
+    let snapshot = state
+        .world
+        .move_building(
+            user.player_id,
+            BuildingId::from_uuid(id),
+            AxialCoord::new(request.q, request.r),
+        )
+        .await?;
+    Ok(Json(snapshot.into_dto()))
+}
+
 pub async fn upgrade_settlement(
     State(state): State<AppState>,
     user: AuthUser,

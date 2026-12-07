@@ -1,7 +1,7 @@
 //! Harvesting props: cutting trees, foraging bushes, quarrying rocks, mining ore, reaping crops.
 //!
 //! Which props exist is a pure function of the world seed (`tol_core::props`), so the server only stores what has
-//! been taken (`harvested_props`) and when it grows back. A player may only harvest on land they own.
+//! been taken (`harvested_props`) and when it grows back. A player may harvest on land they own, and on free land within `HARVEST_REACH` of their capital.
 
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::json;
@@ -11,6 +11,9 @@ use uuid::Uuid;
 
 use crate::{economy::CollectOutcome, error::EconomyError, service::WorldService};
 use tol_config::ResourceCost;
+
+/// How far from your capital (in tiles) you may harvest on land nobody owns.
+pub const HARVEST_REACH: i32 = 6;
 
 /// A prop that is gone for now.
 #[derive(Debug, Clone)]
@@ -47,8 +50,19 @@ impl WorldService {
         .bind(coord.r)
         .fetch_optional(&mut *settled.transaction)
         .await?;
-        if owner.and_then(|(o,)| o) != Some(player_id.as_uuid()) {
-            return Err(EconomyError::TileNotOwned);
+        // Your own land, or free land within reach of your capital (nobody else's).
+        let owner = owner.and_then(|(o,)| o);
+        if owner != Some(player_id.as_uuid()) {
+            let free_and_near = owner.is_none() && {
+                let home: (i32, i32) = sqlx::query_as("SELECT q, r FROM world_tiles WHERE id = $1")
+                    .bind(settled.settlement_tile_id)
+                    .fetch_one(&mut *settled.transaction)
+                    .await?;
+                tol_core::hex::distance(coord, AxialCoord::new(home.0, home.1)) <= HARVEST_REACH
+            };
+            if !free_and_near {
+                return Err(EconomyError::TileNotOwned);
+            }
         }
         let now = settled.now;
         let gone: Option<(DateTime<Utc>,)> = sqlx::query_as(
