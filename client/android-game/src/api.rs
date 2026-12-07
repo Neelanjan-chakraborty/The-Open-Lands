@@ -46,6 +46,14 @@ pub enum Command {
         q: i32,
         r: i32,
     },
+    /// Ask whether a name is acceptable and free.
+    CheckName {
+        name: String,
+    },
+    /// Choose my name.
+    SetName {
+        name: String,
+    },
     /// Put a finished building down on another tile of my land.
     MoveBuilding {
         id: uuid::Uuid,
@@ -102,6 +110,10 @@ pub struct ApiState {
     /// My capital tile.
     pub home: Option<(i32, i32)>,
     pub player_id: Option<uuid::Uuid>,
+    /// My profile (name, title, avatar, walkthrough step ...).
+    pub profile: Option<tol_protocol::profile::ProfileResponse>,
+    /// The last answer to a name check: (the name asked about, the answer).
+    pub name_check: Option<(String, tol_protocol::profile::NameCheckResponse)>,
     pub economy: Option<EconomySnapshotResponse>,
     /// My armies.
     pub armies: Vec<ArmyDto>,
@@ -503,6 +515,8 @@ fn refresh(http: &Http, shared: &Arc<Mutex<ApiState>>, full: bool) -> Result<(),
             s.territory = territory.tiles.iter().map(|t| (t.q, t.r)).collect();
         });
     }
+    let profile: Option<tol_protocol::profile::ProfileResponse> =
+        http.call("GET", "/profile", None).ok();
     let economy: EconomySnapshotResponse = http.call("GET", "/economy", None)?;
     let armies: ArmiesResponse = http.call("GET", "/armies", None)?;
     let home = shared.lock().ok().and_then(|s| s.home);
@@ -524,6 +538,7 @@ fn refresh(http: &Http, shared: &Arc<Mutex<ApiState>>, full: bool) -> Result<(),
         s.traffic = traffic.map(|t| t.tiles).unwrap_or_default();
         s.depleted = depleted.map(|d| d.props).unwrap_or_default();
         s.set_economy(economy);
+        s.profile = profile.or(s.profile.take());
         s.armies = armies.armies;
         s.vision = vision;
         s.social = social;
@@ -550,6 +565,23 @@ fn handle(http: &Http, shared: &Arc<Mutex<ApiState>>, command: Command) -> Resul
             set(shared, |s| {
                 s.set_economy(economy);
                 s.message = Some(format!("Moved the building to {q},{r}"));
+            });
+        }
+        Command::CheckName { name } => {
+            let path = format!("/names/check?name={}", name.replace(' ', "%20"));
+            let answer: tol_protocol::profile::NameCheckResponse = http.call("GET", &path, None)?;
+            set(shared, |s| s.name_check = Some((name, answer)));
+        }
+        Command::SetName { name } => {
+            let body =
+                serde_json::to_value(tol_protocol::profile::SetNameRequest { name: name.clone() })
+                    .map_err(Failure::net)?;
+            let _: Value = http.call("POST", "/player/name", Some(body))?;
+            let profile: tol_protocol::profile::ProfileResponse =
+                http.call("GET", "/profile", None)?;
+            set(shared, |s| {
+                s.profile = Some(profile);
+                s.message = Some(format!("Welcome, {name}!"));
             });
         }
         Command::Claim { q, r } => {

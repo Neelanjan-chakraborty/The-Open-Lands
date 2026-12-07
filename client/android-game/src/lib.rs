@@ -8,10 +8,13 @@ mod camera;
 mod hud;
 mod live;
 mod minimap;
+mod namescreen;
+mod native_input;
 mod roads;
 mod screens;
 mod shop;
 mod sidebar;
+mod textinput;
 mod theme;
 mod ui;
 mod workers;
@@ -61,6 +64,8 @@ pub fn main() {
             sidebar::SidebarPlugin,
             minimap::MiniMapPlugin,
             screens::ScreensPlugin,
+            textinput::TextInputPlugin,
+            namescreen::NameScreenPlugin,
             workers::WorkersPlugin,
             armies::ArmiesPlugin,
             roads::RoadsPlugin,

@@ -114,6 +114,12 @@ pub(crate) enum Action {
     CrewDone,
     /// Leave the home screen and start playing.
     Play,
+    /// Give a text field the keyboard.
+    FocusField(Entity),
+    /// The name card: confirm, later, or take suggestion number i.
+    NameConfirm,
+    NameLater,
+    NameSuggest(usize),
     /// Does nothing (a card that must swallow taps so they do not reach what is behind it).
     Noop,
     /// Fold the minimap in or out.
@@ -215,6 +221,8 @@ struct Modes<'w> {
     map: ResMut<'w, crate::minimap::MapOpen>,
     moving: ResMut<'w, Moving>,
     screen: ResMut<'w, crate::screens::Screen>,
+    focus: ResMut<'w, crate::textinput::Focus>,
+    name: ResMut<'w, crate::namescreen::NamePrompt>,
     session: Res<'w, Session>,
     crew: ResMut<'w, crate::workers::Crew>,
     pan: ResMut<'w, crate::workers::PanTo>,
@@ -340,7 +348,20 @@ fn pointer(
                     match (button.action, selected.0) {
                         (Action::Collect, _) => api.send(Command::Collect),
                         (Action::Noop, _) => {}
-                        (Action::Play, _) => *modes.screen = crate::screens::Screen::Playing,
+                        (Action::Play, _) => {
+                            *modes.screen = crate::screens::Screen::Playing;
+                            crate::namescreen::ask_if_unnamed(&modes.session, &mut modes.name);
+                        }
+                        (Action::FocusField(e), _) => modes.focus.0 = Some(e),
+                        (Action::NameConfirm, _) => {
+                            modes.name.click = Some(crate::namescreen::Click::Confirm);
+                        }
+                        (Action::NameLater, _) => {
+                            modes.name.click = Some(crate::namescreen::Click::Later);
+                        }
+                        (Action::NameSuggest(i), _) => {
+                            modes.name.click = Some(crate::namescreen::Click::Suggest(i));
+                        }
                         (Action::ToggleMap, _) => {
                             modes.map.0 = !modes.map.0;
                             if modes.map.0 {

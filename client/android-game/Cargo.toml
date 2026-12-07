@@ -27,3 +27,6 @@ tol-protocol.workspace = true
 uuid.workspace = true
 ureq = { version = "3", default-features = false, features = ["json"] }
 tol-stdb-client = { path = "../../spacetime/tol-stdb-client" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
