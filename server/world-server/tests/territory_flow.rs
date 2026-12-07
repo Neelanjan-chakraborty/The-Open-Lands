@@ -282,7 +282,16 @@ async fn a_province_is_captured_after_occupation_with_its_buildings_and_history(
     }
 
     h.service
-        .queue_build(b.id, tiles[1], tol_model::BuildingKind::House)
+        .queue_build(
+            b.id,
+            // buildings need a gap, so the house goes on the homeland ring, away from the farm
+            b.granted
+                .iter()
+                .copied()
+                .find(|t| *t != b.center && tol_core::hex::distance(*t, tiles[0]) >= 2)
+                .expect("a homeland tile two steps from the farm"),
+            tol_model::BuildingKind::House,
+        )
         .await
         .unwrap();
     let wood_before = h.amount(b.id, ResourceKind::Wood).await;

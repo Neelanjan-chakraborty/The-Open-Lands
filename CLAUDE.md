@@ -43,7 +43,7 @@ Crate names differ from directory names:
 | `server/api` | `tol-api` | Axum lib + bin; auth, routes, middleware |
 | `server/scheduler` | `tol-scheduler` | Periodic tick: protection expiry, settlement counts, event retention |
 | `tools/world-generator` | `tol-worldgen` | CLI inspector |
-| `client/android-game` | `tol-client` | Bevy client (cdylib for Android + desktop bin); not yet wired to the API |
+| `client/android-game` | `tol-client` | Bevy client (cdylib for Android + desktop bin), landscape-only; `api.rs` (guest sign-in, economy polling, build orders on a worker thread) and `ui.rs` (top bar, side build panel, tile selection) talk to the API |
 
 Key design points that span files:
 
@@ -59,3 +59,9 @@ Key design points that span files:
 - **Auth:** Argon2id (hashing on blocking threads) + stateless HS256 JWT carrying `sub` (user) and `pid` (player). No refresh/revocation yet.
 - **Real-time:** Lightyear 0.31 is pinned in workspace deps but intentionally unused; everything is REST for now. Economy accrual is computed from elapsed time (supports offline progress), not per-tick simulation.
 - Run a single scheduler replica (ticks are not leader-elected).
+
+## Client (Phase VI slice)
+
+Landscape only (`sensorLandscape`, desktop window 1280x720); UI is a top resource bar plus a right-hand panel. Guest account and token live in `.the-open-lands-guest.json` (app data dir on Android, `TOL_DATA_DIR` or `HOME` on desktop). Env: `TOL_API_URL` (read at run time, or baked at build time for Android; default `http://127.0.0.1:8080`), `TOL_OFFLINE`, `TOL_SHOWCASE`, `TOL_SELECT=q,r`, `TOL_AUTOBUILD=<kind>`, `TOL_CAMERA`, `TOL_SCREENSHOT[_FRAME]`. A cleartext `TOL_API_URL` is refused in release builds unless `TOL_LIVE_ALLOW_DEV=1`. Rate limiting: `RATE_LIMIT_PER_SECOND` is now requests per second (it was wrongly one per N seconds).
+
+Placement (`tol-core::placement`) is shared: the server enforces footprints, the one-tile gap and terrain obstruction in `queue_build`; the client's halo (`ui.rs::evaluate`) calls the same function. Workers (`workers.rs`) are visual only. `TOL_ARM=<kind>` arms the placement halo in a dev run.

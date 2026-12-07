@@ -1,9 +1,12 @@
 use std::collections::{HashMap, HashSet};
 
+mod api;
 mod art;
 mod bake;
 mod camera;
 mod live;
+mod ui;
+mod workers;
 mod world;
 
 use bevy::{
@@ -24,13 +27,19 @@ pub fn main() {
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "The Open Lands".to_string(),
-                resolution: (720u32, 1280u32).into(),
+                resolution: (1280u32, 720u32).into(),
                 resizable: true,
                 ..default()
             }),
             ..default()
         }))
-        .add_plugins((live::LivePlugin, camera::CameraPlugin))
+        .add_plugins((
+            live::LivePlugin,
+            camera::CameraPlugin,
+            api::ApiPlugin,
+            ui::UiPlugin,
+            workers::WorkersPlugin,
+        ))
         .add_systems(Startup, setup)
         .add_systems(
             Update,
@@ -125,13 +134,15 @@ struct Overlays {
 /// Move the camera to the player's settlement once the mirror says where it is.
 fn centre_on_home(
     state: Res<live::LiveState>,
+    session: Res<api::Session>,
     mut done: Local<bool>,
     mut camera: Query<&mut Transform, With<Camera2d>>,
 ) {
     if *done {
         return;
     }
-    if let (Some(home), Ok(mut transform)) = (state.current.home, camera.single_mut()) {
+    let home = state.current.home.or(session.state.home);
+    if let (Some(home), Ok(mut transform)) = (home, camera.single_mut()) {
         let at = tile_pos(home);
         transform.translation.x = at.x;
         transform.translation.y = at.y;
@@ -211,8 +222,13 @@ fn build_hex_mesh(size: f32) -> Mesh {
     mesh
 }
 
+/// The title card, shown only while connecting.
+#[derive(Component)]
+pub(crate) struct TitleUi;
+
 fn spawn_title(commands: &mut Commands) {
     commands.spawn((
+        TitleUi,
         Text::new("THE OPEN LANDS"),
         TextFont::from_font_size(52.0),
         TextColor(Color::srgb(0.94, 0.89, 0.74)),
@@ -227,6 +243,7 @@ fn spawn_title(commands: &mut Commands) {
     ));
 
     commands.spawn((
+        TitleUi,
         Text::new("A shared frontier, seeded once and remembered."),
         TextFont::from_font_size(18.0),
         TextColor(Color::srgb(0.64, 0.70, 0.60)),
@@ -241,6 +258,7 @@ fn spawn_title(commands: &mut Commands) {
     ));
 
     commands.spawn((
+        TitleUi,
         live::LiveHud,
         Text::new("live state off"),
         TextFont::from_font_size(14.0),
@@ -256,6 +274,7 @@ fn spawn_title(commands: &mut Commands) {
     ));
 
     commands.spawn((
+        TitleUi,
         Text::new("PHASE I  /  WORLD FOUNDATION"),
         TextFont::from_font_size(13.0),
         TextColor(Color::srgb(0.52, 0.60, 0.51)),
@@ -268,6 +287,11 @@ fn spawn_title(commands: &mut Commands) {
             ..default()
         },
     ));
+}
+
+/// The demo scene (every building, every state, walking units) is opt-in now that there is a real game.
+fn showcase_enabled() -> bool {
+    std::env::var_os("TOL_SHOWCASE").is_some() || option_env!("TOL_SHOWCASE").is_some()
 }
 
 /// With no live mirror configured, show the art once the tiles around the start are in: every unit
@@ -286,7 +310,12 @@ fn showcase(
     let (Some(art), Some(start)) = (art, start) else {
         return;
     };
-    if *done || option_env!("TOL_LIVE_MAC").is_some() || world.spawned.len() < 6 || bake.busy() {
+    if *done
+        || !showcase_enabled()
+        || option_env!("TOL_LIVE_MAC").is_some()
+        || world.spawned.len() < 6
+        || bake.busy()
+    {
         return;
     }
     *done = true;
@@ -395,9 +424,67 @@ struct LiveEntity;
 
 /// Draw the live world: the player's and allies' buildings and armies, from the mirror. Rebuilt only
 /// when the snapshot's contents change.
+/// The player's own buildings as the server's economy snapshot reports them: built ones, and builds under way
+/// (a foundation for the first 40%, then the rising frame), for when there is no live mirror.
+fn session_buildings(session: &api::Session) -> Vec<live::LiveBuilding> {
+    let Some(e) = &session.state.economy else {
+        return Vec::new();
+    };
+    let kind_index = |k: tol_model::BuildingKind| {
+        tol_model::BuildingKind::ALL
+            .iter()
+            .position(|x| *x == k)
+            .unwrap_or(0) as i16
+    };
+    let now_us = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_micros() as i64);
+    let mut out: Vec<live::LiveBuilding> = e
+        .buildings
+        .iter()
+        .map(|b| live::LiveBuilding {
+            id: b.id.to_string(),
+            q: b.q,
+            r: b.r,
+            kind: kind_index(b.kind),
+            level: b.level,
+            mine: true,
+            state: if b.damaged { "broken" } else { "built" },
+        })
+        .collect();
+    for item in &e.queue {
+        if let (tol_model::QueueKind::Build, Some(kind), Some(q), Some(r)) =
+            (item.kind, item.building_kind, item.q, item.r)
+        {
+            let (from, to) = (
+                item.started_at.timestamp_micros(),
+                item.completes_at.timestamp_micros(),
+            );
+            let progress = (now_us - from) as f64 / (to - from).max(1) as f64;
+            out.push(live::LiveBuilding {
+                id: item.id.to_string(),
+                q,
+                r,
+                kind: kind_index(kind),
+                level: 1,
+                mine: true,
+                state: if progress < 0.4 {
+                    "foundation"
+                } else {
+                    "building"
+                },
+            });
+        }
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
 fn sync_live_world(
     mut commands: Commands,
     state: Res<live::LiveState>,
+    session: Res<api::Session>,
     art: Option<Res<art::Art>>,
     mut blockers: ResMut<world::Blockers>,
     props: Query<(Entity, &art::Prop)>,
@@ -407,16 +494,22 @@ fn sync_live_world(
     let Some(art) = art else {
         return;
     };
-    let now = &state.current;
-    if !now.connected || (last.0 == now.buildings && last.1 == now.armies) {
+    // The mirror when it is connected; otherwise what the server's economy says.
+    let live_now = &state.current;
+    let (buildings, armies) = if live_now.connected {
+        (live_now.buildings.clone(), live_now.armies.clone())
+    } else {
+        (session_buildings(&session), Vec::new())
+    };
+    if last.0 == buildings && last.1 == armies {
         return;
     }
-    *last = (now.buildings.clone(), now.armies.clone());
+    *last = (buildings.clone(), armies.clone());
     for entity in &old {
         commands.entity(entity).despawn();
     }
     blockers.live.clear();
-    for building in &now.buildings {
+    for building in &buildings {
         let at = tile_pos((building.q, building.r));
         let radius = art::building_radius(&art, building.kind);
         blockers.live.push((at, radius));
@@ -428,7 +521,7 @@ fn sync_live_world(
             commands.entity(entity).insert(LiveEntity);
         }
     }
-    for army in &now.armies {
+    for army in &armies {
         let pos = tile_pos((army.q, army.r));
         blockers.live.push((pos, art::UNIT_RADIUS));
         world::clear_props(&mut commands, &props, pos, art::UNIT_RADIUS);

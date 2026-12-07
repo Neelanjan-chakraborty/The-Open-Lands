@@ -193,6 +193,8 @@ fn economy_status(error: &tol_world::EconomyError) -> (StatusCode, &'static str)
         EconomyError::TileNotOwned => (StatusCode::FORBIDDEN, "TILE_NOT_OWNED"),
         EconomyError::Water => (StatusCode::UNPROCESSABLE_ENTITY, "WATER_TILE"),
         EconomyError::TileOccupied => (StatusCode::CONFLICT, "TILE_OCCUPIED"),
+        EconomyError::Obstructed => (StatusCode::UNPROCESSABLE_ENTITY, "TILE_OBSTRUCTED"),
+        EconomyError::TooClose => (StatusCode::CONFLICT, "TOO_CLOSE"),
         EconomyError::BuildingNotFound => (StatusCode::NOT_FOUND, "BUILDING_NOT_FOUND"),
         EconomyError::OutpostNeedsFrontier => {
             (StatusCode::UNPROCESSABLE_ENTITY, "OUTPOST_NEEDS_FRONTIER")

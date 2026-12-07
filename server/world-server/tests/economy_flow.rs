@@ -178,12 +178,12 @@ async fn build_complete_collect_and_upgrade_flow() {
     );
 
     h.service
-        .queue_build(h.player, h.tile(1), BuildingKind::House)
+        .queue_build(h.player, h.tile(2), BuildingKind::House)
         .await
         .unwrap();
     h.warp(200.0).await;
     h.service
-        .queue_build(h.player, h.tile(2), BuildingKind::Lumberyard)
+        .queue_build(h.player, h.tile(4), BuildingKind::Lumberyard)
         .await
         .unwrap();
     h.warp(400.0).await;
@@ -276,7 +276,8 @@ async fn concurrent_builds_cannot_overspend() {
             Ok(_) => ok += 1,
             Err(EconomyError::Rejected(
                 EconomyRejection::InsufficientResources | EconomyRejection::InsufficientPopulation,
-            )) => {}
+            ))
+            | Err(EconomyError::TooClose) => {}
             Err(other) => panic!("unexpected error: {other:?}"),
         }
     }
@@ -364,14 +365,22 @@ async fn placement_rules_are_enforced() {
         .queue_build(h.player, h.tile(0), BuildingKind::Quarry)
         .await;
     assert!(matches!(twice, Err(EconomyError::TileOccupied)));
+    let crowded = h
+        .service
+        .queue_build(h.player, h.tile(1), BuildingKind::House)
+        .await;
+    assert!(
+        matches!(crowded, Err(EconomyError::TooClose)),
+        "buildings need an empty tile between them: {crowded:?}"
+    );
 
     h.service
-        .queue_build(h.player, h.tile(1), BuildingKind::Quarry)
+        .queue_build(h.player, h.tile(2), BuildingKind::Quarry)
         .await
         .unwrap();
     let full = h
         .service
-        .queue_build(h.player, h.tile(2), BuildingKind::House)
+        .queue_build(h.player, h.tile(4), BuildingKind::House)
         .await;
     assert!(matches!(
         full,
@@ -395,7 +404,7 @@ async fn demolish_refunds_and_allows_storage_overflow() {
 
     h.set_amounts(1_400, 1_400, 300, 0).await;
     h.service
-        .queue_build(h.player, h.tile(1), BuildingKind::Farm)
+        .queue_build(h.player, h.tile(2), BuildingKind::Farm)
         .await
         .unwrap();
     h.warp(200.0).await;

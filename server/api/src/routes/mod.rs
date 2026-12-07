@@ -29,8 +29,11 @@ pub mod world;
 pub mod world_state;
 
 pub fn router(state: AppState) -> Router {
+    // `per_second(n)` in tower_governor means one request every n *seconds*; the setting is requests per second,
+    // so replenish one every 1000/n milliseconds.
+    let replenish_ms = (1000 / state.config.rate_limit_per_second.max(1)).max(1);
     let governor_config = GovernorConfigBuilder::default()
-        .per_second(state.config.rate_limit_per_second)
+        .per_millisecond(replenish_ms)
         .burst_size(state.config.rate_limit_burst)
         .key_extractor(SmartIpKeyExtractor)
         .finish()

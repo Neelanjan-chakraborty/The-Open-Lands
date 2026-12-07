@@ -11,6 +11,7 @@ fn main() {
         "TOL_LIVE_EXPIRES",
         "TOL_LIVE_MAC",
         "TOL_LIVE_ALLOW_DEV",
+        "TOL_API_URL",
     ] {
         println!("cargo:rerun-if-env-changed={var}");
     }
@@ -22,6 +23,14 @@ fn main() {
             "TOL_LIVE_* would bake a development credential into a release build. \
              Unset them, or set TOL_LIVE_ALLOW_DEV=1 for a local device test build \
              (never for a build you distribute)."
+        );
+    }
+    // A cleartext (http://) server address is for development on a LAN only.
+    let api = std::env::var("TOL_API_URL").unwrap_or_default();
+    if api.starts_with("http://") && release && !allowed {
+        panic!(
+            "TOL_API_URL={api} is cleartext: it would put a development server address into a release build. \
+             Use https://, or set TOL_LIVE_ALLOW_DEV=1 for a local device test build."
         );
     }
 }

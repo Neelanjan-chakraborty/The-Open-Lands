@@ -1,0 +1,441 @@
+//! The server connection (Phase VI).
+//!
+//! A worker thread owns the HTTP session: it signs in with a guest account the device creates for itself (no typing
+//! needed on a phone; the credentials live in the app's private storage), founds a settlement on the first run,
+//! keeps the player's economy and territory fresh, and sends build orders. The game thread only reads a shared
+//! snapshot (`Session`) and queues commands, so a slow network never stalls a frame.
+//!
+//! The server address is `TOL_API_URL` (read at run time on the desktop, baked in at build time for a phone).
+//! `http://` is for development on a LAN; a release build refuses a cleartext address (see build.rs).
+
+use std::{
+    collections::HashSet,
+    io::Read,
+    path::PathBuf,
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::Duration,
+};
+
+use bevy::prelude::*;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use tol_model::BuildingKind;
+use tol_protocol::{
+    auth::{AuthResponse, RegisterRequest},
+    economy::{BuildRequest, CollectResponse, ConstructionResponse, EconomySnapshotResponse},
+    territory::{
+        FoundSettlementRequest, FoundSettlementResponse, SettlementDto, TerritoryResponse,
+    },
+};
+
+/// How often the economy is re-read while nothing else happens.
+const REFRESH: Duration = Duration::from_secs(4);
+
+pub enum Command {
+    Build { kind: BuildingKind, q: i32, r: i32 },
+    Collect,
+}
+
+#[derive(Default, Clone)]
+pub struct ApiState {
+    /// One line for the HUD: what the connection is doing.
+    pub status: String,
+    pub signed_in: bool,
+    pub username: String,
+    /// My capital tile.
+    pub home: Option<(i32, i32)>,
+    pub economy: Option<EconomySnapshotResponse>,
+    /// Tiles I own.
+    pub territory: HashSet<(i32, i32)>,
+    /// Server time minus this device's clock, so countdowns follow the server's clock.
+    pub clock_offset_ms: i64,
+    /// The last result or error of an order, for a toast.
+    pub message: Option<String>,
+    /// Bumped on every change, so the game thread copies only when something happened.
+    pub revision: u64,
+}
+
+impl ApiState {
+    fn set_economy(&mut self, economy: EconomySnapshotResponse) {
+        self.clock_offset_ms = (economy.server_time - chrono::Utc::now()).num_milliseconds();
+        self.economy = Some(economy);
+    }
+
+    /// The server's idea of now.
+    pub fn server_now(&self) -> chrono::DateTime<chrono::Utc> {
+        chrono::Utc::now() + chrono::TimeDelta::milliseconds(self.clock_offset_ms)
+    }
+}
+
+/// What the game reads each frame (a copy of the shared state).
+#[derive(Resource, Default)]
+pub struct Session {
+    pub state: ApiState,
+}
+
+#[derive(Resource)]
+pub struct Api {
+    shared: Arc<Mutex<ApiState>>,
+    tx: Mutex<mpsc::Sender<Command>>,
+}
+
+impl Api {
+    pub fn send(&self, command: Command) {
+        if let Ok(tx) = self.tx.lock() {
+            let _ = tx.send(command);
+        }
+    }
+}
+
+pub struct ApiPlugin;
+
+impl Plugin for ApiPlugin {
+    fn build(&self, app: &mut App) {
+        let shared = Arc::new(Mutex::new(ApiState {
+            status: "connecting".into(),
+            ..ApiState::default()
+        }));
+        let (tx, rx) = mpsc::channel();
+        if std::env::var_os("TOL_OFFLINE").is_none() {
+            let worker_state = shared.clone();
+            thread::Builder::new()
+                .name("tol-api".into())
+                .spawn(move || run(&base_url(), &worker_state, &rx))
+                .expect("spawn the API thread");
+        } else if let Ok(mut s) = shared.lock() {
+            s.status = "offline".into();
+        }
+        app.insert_resource(Api {
+            shared,
+            tx: Mutex::new(tx),
+        })
+        .init_resource::<Session>()
+        .add_systems(PreUpdate, sync_session);
+    }
+}
+
+fn sync_session(api: Res<Api>, mut session: ResMut<Session>) {
+    let Ok(shared) = api.shared.lock() else {
+        return;
+    };
+    if shared.revision != session.state.revision {
+        session.state = shared.clone();
+    }
+}
+
+fn base_url() -> String {
+    std::env::var("TOL_API_URL")
+        .ok()
+        .or_else(|| option_env!("TOL_API_URL").map(str::to_owned))
+        .unwrap_or_else(|| "http://127.0.0.1:8080".to_owned())
+}
+
+// ------------------------------------------------------------------------------------------------ guest account
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Guest {
+    username: String,
+    password: String,
+    /// The last access token and when it expires (unix seconds): reused, so a launch does not need to sign in.
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    expires: i64,
+}
+
+fn guest_path() -> PathBuf {
+    data_dir().join(".the-open-lands-guest.json")
+}
+
+fn save_guest(g: &Guest) {
+    if let Ok(text) = serde_json::to_string(g) {
+        let _ = std::fs::write(guest_path(), text);
+    }
+}
+
+/// Drop the stored token (it was refused), so the next attempt signs in again.
+fn forget_token() {
+    if let Some(mut g) = std::fs::read_to_string(guest_path())
+        .ok()
+        .and_then(|s| serde_json::from_str::<Guest>(&s).ok())
+    {
+        g.token = None;
+        save_guest(&g);
+    }
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+fn data_dir() -> PathBuf {
+    #[cfg(target_os = "android")]
+    if let Some(app) = bevy::android::ANDROID_APP.get() {
+        if let Some(dir) = app.internal_data_path() {
+            return dir;
+        }
+    }
+    std::env::var_os("TOL_DATA_DIR")
+        .or_else(|| std::env::var_os("HOME"))
+        .map_or_else(|| PathBuf::from("."), PathBuf::from)
+}
+
+fn random_hex(bytes: usize) -> String {
+    let mut buf = vec![0u8; bytes];
+    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+        let _ = f.read_exact(&mut buf);
+    }
+    buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The guest account of this device: loaded from its private storage, or made up on the first run.
+fn guest() -> Guest {
+    if let Some(g) = std::fs::read_to_string(guest_path())
+        .ok()
+        .and_then(|s| serde_json::from_str::<Guest>(&s).ok())
+    {
+        return g;
+    }
+    let g = Guest {
+        username: format!("guest_{}", random_hex(5)),
+        password: random_hex(16),
+        token: None,
+        expires: 0,
+    };
+    save_guest(&g);
+    g
+}
+
+// ------------------------------------------------------------------------------------------------ HTTP
+
+struct Failure {
+    status: u16,
+    message: String,
+}
+
+impl Failure {
+    fn net(e: impl std::fmt::Display) -> Self {
+        Self {
+            status: 0,
+            message: format!("no connection ({e})"),
+        }
+    }
+}
+
+struct Http {
+    agent: ureq::Agent,
+    base: String,
+    token: Option<String>,
+}
+
+impl Http {
+    fn call<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<T, Failure> {
+        let url = format!("{}/api/v1{path}", self.base);
+        let with_auth = |req: ureq::RequestBuilder<ureq::typestate::WithoutBody>| match &self.token
+        {
+            Some(t) => req.header("Authorization", format!("Bearer {t}")),
+            None => req,
+        };
+        let mut response = match (method, body) {
+            ("GET", _) => with_auth(self.agent.get(&url)).call(),
+            ("DELETE", _) => with_auth(self.agent.delete(&url)).call(),
+            (_, body) => {
+                let mut req = self.agent.post(&url);
+                if let Some(t) = &self.token {
+                    req = req.header("Authorization", format!("Bearer {t}"));
+                }
+                req.send_json(body.unwrap_or_else(|| json!({})))
+            }
+        }
+        .map_err(Failure::net)?;
+        let status = response.status().as_u16();
+        let json: Value = response.body_mut().read_json().unwrap_or(Value::Null);
+        if (200..300).contains(&status) {
+            serde_json::from_value(json).map_err(Failure::net)
+        } else {
+            let message = json
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .unwrap_or("the server refused that")
+                .to_owned();
+            Err(Failure {
+                status,
+                message: format!("{message} (HTTP {status})"),
+            })
+        }
+    }
+}
+
+fn set(shared: &Arc<Mutex<ApiState>>, change: impl FnOnce(&mut ApiState)) {
+    if let Ok(mut s) = shared.lock() {
+        change(&mut s);
+        s.revision += 1;
+    }
+}
+
+/// Sign in with the device's guest account, creating it on the server the first time.
+fn sign_in(http: &mut Http, shared: &Arc<Mutex<ApiState>>) -> Result<(), Failure> {
+    let mut g = guest();
+    if let Some(token) = g.token.clone().filter(|_| g.expires > unix_now() + 120) {
+        http.token = Some(token);
+        set(shared, |s| {
+            s.signed_in = true;
+            s.username = g.username.clone();
+            s.status = "signed in".into();
+        });
+        return Ok(());
+    }
+    set(shared, |s| {
+        s.status = format!("signing in as {}", g.username)
+    });
+    let login = json!({ "username": g.username, "password": g.password });
+    let auth: AuthResponse = match http.call("POST", "/auth/login", Some(login)) {
+        Ok(a) => a,
+        Err(f) if f.status == 401 => {
+            let register = RegisterRequest {
+                username: g.username.clone(),
+                password: g.password.clone(),
+                civilization: None,
+            };
+            http.call(
+                "POST",
+                "/auth/register",
+                Some(serde_json::to_value(register).map_err(Failure::net)?),
+            )?
+        }
+        Err(f) => return Err(f),
+    };
+    g.token = Some(auth.token.clone());
+    g.expires = auth.expires_at.timestamp();
+    save_guest(&g);
+    http.token = Some(auth.token);
+    set(shared, |s| {
+        s.signed_in = true;
+        s.username = g.username;
+        s.status = "signed in".into();
+    });
+    Ok(())
+}
+
+/// Read my settlement (founding one on the first run), economy and territory.
+fn refresh(http: &Http, shared: &Arc<Mutex<ApiState>>, full: bool) -> Result<(), Failure> {
+    if full {
+        let home: SettlementDto = match http.call("GET", "/settlements/me", None) {
+            Ok(h) => h,
+            Err(f) if f.status == 404 => {
+                let found = FoundSettlementRequest {
+                    name: None,
+                    q: None,
+                    r: None,
+                };
+                let r: FoundSettlementResponse = http.call(
+                    "POST",
+                    "/settlements",
+                    Some(serde_json::to_value(found).map_err(Failure::net)?),
+                )?;
+                r.settlement
+            }
+            Err(f) => return Err(f),
+        };
+        let territory: TerritoryResponse = http.call("GET", "/territory", None)?;
+        set(shared, |s| {
+            s.home = Some((home.q, home.r));
+            s.territory = territory.tiles.iter().map(|t| (t.q, t.r)).collect();
+        });
+    }
+    let economy: EconomySnapshotResponse = http.call("GET", "/economy", None)?;
+    set(shared, |s| {
+        s.set_economy(economy);
+        s.status = "ready".into();
+    });
+    Ok(())
+}
+
+fn handle(http: &Http, shared: &Arc<Mutex<ApiState>>, command: Command) -> Result<(), Failure> {
+    match command {
+        Command::Build { kind, q, r } => {
+            let body = serde_json::to_value(BuildRequest { kind, q, r }).map_err(Failure::net)?;
+            let done: ConstructionResponse = http.call("POST", "/buildings", Some(body))?;
+            set(shared, |s| {
+                s.set_economy(done.economy);
+                s.message = Some(format!("Started building a {kind:?} at {q},{r}"));
+            });
+        }
+        Command::Collect => {
+            let done: CollectResponse = http.call("POST", "/economy/collect", None)?;
+            set(shared, |s| {
+                s.set_economy(done.economy);
+                s.message = Some(format!(
+                    "Collected {} food, {} wood, {} stone, {} gold",
+                    done.gained.food, done.gained.wood, done.gained.stone, done.gained.gold
+                ));
+            });
+        }
+    }
+    Ok(())
+}
+
+fn run(base: &str, shared: &Arc<Mutex<ApiState>>, rx: &mpsc::Receiver<Command>) {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(12)))
+        .build()
+        .into();
+    let mut http = Http {
+        agent,
+        base: base.trim_end_matches('/').to_owned(),
+        token: None,
+    };
+    let mut full = true;
+    let mut failures = 0_u32;
+    loop {
+        let result = (|| {
+            if http.token.is_none() {
+                sign_in(&mut http, shared)?;
+                full = true;
+            }
+            refresh(&http, shared, full)?;
+            full = false;
+            Ok::<(), Failure>(())
+        })();
+        if let Err(f) = result {
+            if f.status == 401 {
+                http.token = None; // the token expired: sign in again
+                forget_token();
+            }
+            set(shared, |s| s.status = format!("offline: {}", f.message));
+            // Back off (3 s, 6 s, 12 s ... up to 30 s; a rate-limited server gets a longer rest).
+            failures += 1;
+            let wait = if f.status == 429 {
+                20
+            } else {
+                (3_u64 << failures.min(4)).min(30)
+            };
+            thread::sleep(Duration::from_secs(wait));
+            continue;
+        }
+        failures = 0;
+        // Wait for an order, or refresh again when the time is up.
+        match rx.recv_timeout(REFRESH) {
+            Ok(command) => {
+                if let Err(f) = handle(&http, shared, command) {
+                    if f.status == 401 {
+                        http.token = None;
+                        forget_token();
+                    }
+                    set(shared, |s| s.message = Some(f.message));
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}

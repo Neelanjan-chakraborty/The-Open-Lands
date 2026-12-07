@@ -290,17 +290,11 @@ impl WorldService {
         if !terrain.is_claimable() {
             return Err(EconomyError::Water);
         }
-        let occupied = tile_id == settled.settlement_tile_id
-            || settled
-                .buildings
-                .iter()
-                .any(|building| building.tile_id == tile_id)
-            || pending
-                .iter()
-                .any(|(item, _)| item.kind == QueueKind::Build && item.coord == Some(coord));
-        if occupied {
+        if tile_id == settled.settlement_tile_id {
             return Err(EconomyError::TileOccupied);
         }
+        self.check_footprint(&mut settled, player_id, &pending, kind, coord)
+            .await?;
 
         let def = economy
             .building_level(kind, 1)
@@ -367,6 +361,71 @@ impl WorldService {
             completes_at,
         };
         self.finish(settled, player_id, item).await
+    }
+
+    /// The whole footprint must be the player's own buildable land with a gap to every other building
+    /// (`tol_core::placement`).
+    async fn check_footprint(
+        &self,
+        settled: &mut Settled,
+        player_id: PlayerId,
+        pending: &[(QueueItem, ResourceCost)],
+        kind: BuildingKind,
+        coord: AxialCoord,
+    ) -> Result<(), EconomyError> {
+        use tol_core::placement::{self, Blocked, TileInfo};
+        let footprint = placement::footprint(kind, coord);
+        let mut tiles = std::collections::HashMap::new();
+        for c in &footprint {
+            let row: Option<(i16, Option<Uuid>)> = sqlx::query_as(
+                "SELECT terrain, owner_player_id FROM world_tiles WHERE world_id = $1 AND q = $2 AND r = $3",
+            )
+            .bind(self.record().id)
+            .bind(c.q)
+            .bind(c.r)
+            .fetch_optional(&mut *settled.transaction)
+            .await?;
+            if let Some((terrain, owner)) = row
+                && let Some(terrain) = TerrainType::from_code(terrain)
+            {
+                tiles.insert(
+                    (c.q, c.r),
+                    TileInfo {
+                        owned: owner == Some(player_id.as_uuid()),
+                        terrain,
+                    },
+                );
+            }
+        }
+        let home: (i32, i32) = sqlx::query_as("SELECT q, r FROM world_tiles WHERE id = $1")
+            .bind(settled.settlement_tile_id)
+            .fetch_one(&mut *settled.transaction)
+            .await?;
+        let mut others: Vec<(BuildingKind, AxialCoord)> = settled
+            .buildings
+            .iter()
+            .map(|b| (b.kind, AxialCoord::new(b.q, b.r)))
+            .collect();
+        others.extend(pending.iter().filter_map(|(item, _)| {
+            (item.kind == QueueKind::Build)
+                .then(|| item.building_kind.zip(item.coord))
+                .flatten()
+        }));
+        let result = placement::check(
+            kind,
+            coord,
+            |c| tiles.get(&(c.q, c.r)).copied(),
+            &others,
+            AxialCoord::new(home.0, home.1),
+        );
+        match placement::first_block(&result) {
+            None => Ok(()),
+            Some(Blocked::NotOwned) => Err(EconomyError::TileNotOwned),
+            Some(Blocked::Water) => Err(EconomyError::Water),
+            Some(Blocked::Occupied) => Err(EconomyError::TileOccupied),
+            Some(Blocked::Obstructed) => Err(EconomyError::Obstructed),
+            Some(Blocked::TooClose) => Err(EconomyError::TooClose),
+        }
     }
 
     /// Outposts are frontier extractors with real limits: they must sit on

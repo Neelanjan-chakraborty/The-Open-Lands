@@ -70,6 +70,10 @@ pub enum EconomyError {
     Water,
     #[error("that tile is occupied")]
     TileOccupied,
+    #[error("trees, rock or bog are in the way")]
+    Obstructed,
+    #[error("buildings need an empty tile between them")]
+    TooClose,
     #[error("building not found")]
     BuildingNotFound,
     #[error("your homeland is permanent and cannot be relocated")]

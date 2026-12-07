@@ -43,7 +43,7 @@ impl Plugin for CameraPlugin {
             glide: Vec2::ZERO,
         })
         .add_systems(Startup, initial_view.after(crate::setup))
-        .add_systems(Update, control);
+        .add_systems(Update, (fit_zoom, control).chain());
     }
 }
 
@@ -57,10 +57,19 @@ fn control(
     mut pinch: MessageReader<PinchGesture>,
     touches: Res<Touches>,
     bounds: Option<Res<Bounds>>,
+    ui: Res<crate::ui::UiBlock>,
     window: Query<&Window, With<PrimaryWindow>>,
     mut state: ResMut<Motion>,
     mut camera: Query<(&mut Transform, &mut Projection), With<Camera2d>>,
 ) {
+    // A press that began on the bar or the panel belongs to the interface.
+    if ui.0 {
+        return;
+    }
+    // A press that began on the bar or the panel belongs to the interface.
+    if ui.0 {
+        return;
+    }
     // Screenshot runs ignore input, so a stray mouse cannot move the view.
     if std::env::var_os("TOL_SCREENSHOT").is_some() {
         return;
@@ -180,5 +189,30 @@ fn initial_view(
             o.scale = scale.clamp(MIN_SCALE, MAX_SCALE);
             state.target = o.scale;
         }
+    }
+}
+
+/// A small screen starts zoomed out so it shows about the same stretch of land as a desktop window (about 1100
+/// world units across); `TOL_CAMERA` overrides this.
+fn fit_zoom(
+    window: Query<&Window, With<PrimaryWindow>>,
+    mut camera: Query<&mut Projection, With<Camera2d>>,
+    mut state: ResMut<Motion>,
+    mut done: Local<bool>,
+) {
+    if *done || std::env::var_os("TOL_CAMERA").is_some() {
+        return;
+    }
+    let (Ok(window), Ok(mut projection)) = (window.single(), camera.single_mut()) else {
+        return;
+    };
+    if window.width() < 1.0 {
+        return;
+    }
+    *done = true;
+    if let Projection::Orthographic(o) = &mut *projection {
+        let scale = (1100.0 / window.width()).clamp(MIN_SCALE, MAX_SCALE);
+        o.scale = scale;
+        state.target = scale;
     }
 }

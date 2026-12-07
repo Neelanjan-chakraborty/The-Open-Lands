@@ -17,10 +17,12 @@ path = "src/main.rs"
 
 [dependencies]
 bevy = { workspace = true, features = ["2d", "ui", "android-game-activity", "webp"] }
+chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tol-config.workspace = true
 tol-core.workspace = true
 tol-model.workspace = true
 tol-protocol.workspace = true
+ureq = { version = "3", default-features = false, features = ["json"] }
 tol-stdb-client = { path = "../../spacetime/tol-stdb-client" }

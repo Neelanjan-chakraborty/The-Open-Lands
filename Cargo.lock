@@ -7803,6 +7803,7 @@ name = "tol-client"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "chrono",
  "serde",
  "serde_json",
  "tol-config",
@@ -7810,6 +7811,7 @@ dependencies = [
  "tol-model",
  "tol-protocol",
  "tol-stdb-client",
+ "ureq",
 ]
 
 [[package]]
