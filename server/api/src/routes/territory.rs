@@ -85,6 +85,32 @@ pub async fn claim_tile(
     }))
 }
 
+pub async fn claim_hive(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(request): Json<tol_protocol::territory::ClaimHiveRequest>,
+) -> Result<Json<tol_protocol::territory::ClaimHiveResponse>, AppError> {
+    ensure_resources(
+        &state.pool,
+        user.player_id,
+        state.world.record().id,
+        &state.config.economy,
+    )
+    .await?;
+
+    let outcome = state
+        .world
+        .claim_hive(user.player_id, AxialCoord::new(request.q, request.r))
+        .await?;
+
+    Ok(Json(tol_protocol::territory::ClaimHiveResponse {
+        tiles: outcome.tiles.into_iter().map(TileDto::from_tile).collect(),
+        gold_spent: outcome.gold_spent,
+        gold_remaining: outcome.gold_remaining,
+        saved: outcome.saved,
+    }))
+}
+
 pub async fn territory(
     State(state): State<AppState>,
     user: AuthUser,

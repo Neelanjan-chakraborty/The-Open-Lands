@@ -223,6 +223,7 @@ fn api_routes() -> Router<AppState> {
         .route("/treaties/{id}/decline", post(world_state::decline_treaty))
         .route("/territory", get(territory::territory))
         .route("/territory/claims", post(territory::claim_tile))
+        .route("/territory/hives", post(territory::claim_hive))
         .route("/world", get(world::world_info))
         .route("/world/chunks", get(world::chunks))
         .route("/world/tiles", get(world::tile))

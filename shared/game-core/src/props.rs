@@ -196,6 +196,8 @@ pub fn tile_props(config: &WorldConfig, coord: AxialCoord) -> Vec<PlacedProp> {
 pub const CAMP_SPACING: i32 = 14;
 /// The groves stand this far from a camp's centre (outside the land that is claimed at the start).
 const GROVE_RINGS: [i32; 2] = [4, 5];
+/// A ring of ore outcrops (gold) just beyond the groves, in the rock sectors only.
+const OUTCROP_RING: i32 = 6;
 
 /// The centre of the camp whose grove could reach `coord` (the nearest lattice point).
 #[must_use]
@@ -250,13 +252,26 @@ const GROVE_ROCKS: [PropDef; 3] = [
 ];
 const GROVE_ORE: PropDef = p("rocks/iron_ore", PropClass::Ore);
 
-/// The starter groves: around each camp centre the land at distance 4 and 5 is split into six sectors, two of
+fn place_ore(seed: i64, coord: AxialCoord) -> PlacedProp {
+    let g = mix(seed, coord.q, coord.r, 71);
+    let unit = |shift: u32| ((g >> shift) & 0xFFFF) as f32 / 65_535.0;
+    PlacedProp {
+        index: 200,
+        def: &GROVE_ORE,
+        dx: (unit(0) - 0.5) * 1.1,
+        dy: (unit(16) - 0.5) * 1.1,
+        mirror: (g >> 40) & 1 == 1,
+        scale: 0.95 + unit(32) * 0.3,
+    }
+}
+
+/// The starter groves: around each camp centre the land at distance 4 and 5 (plus gold outcrops at 6) is split into six sectors, two of
 /// trees, two of berry bushes and two of rock (with iron ore among it). Water tiles carry none (the caller skips
 /// them), and the odd tile is left bare. Indices start at 200, clear of a tile's ordinary props.
 fn camp_props(seed: i64, coord: AxialCoord) -> Vec<PlacedProp> {
     let centre = camp_centre_for(coord);
     let distance = hex::distance(coord, centre);
-    if !GROVE_RINGS.contains(&distance) {
+    if !GROVE_RINGS.contains(&distance) && distance != OUTCROP_RING {
         return Vec::new();
     }
     let (cx, cy) = hex::hex_to_pixel(centre, 1.0);
@@ -264,6 +279,15 @@ fn camp_props(seed: i64, coord: AxialCoord) -> Vec<PlacedProp> {
     let angle = (y - cy).atan2(x - cx) + std::f32::consts::PI;
     let sector = ((angle / std::f32::consts::FRAC_PI_3) as usize).min(5);
     let h = mix(seed, coord.q, coord.r, 0x00C0_FFEE);
+    let rocky = matches!(sector, 1 | 4);
+    if distance == OUTCROP_RING {
+        // gold outcrops: about four in ten tiles of the rock sectors
+        return if rocky && h % 100 < 40 {
+            vec![place_ore(seed, coord)]
+        } else {
+            Vec::new()
+        };
+    }
     if h % 100 >= 62 {
         return Vec::new();
     }
@@ -310,7 +334,8 @@ fn camp_props(seed: i64, coord: AxialCoord) -> Vec<PlacedProp> {
                     60 + u64::from(k),
                 ));
             }
-            if h.is_multiple_of(3) {
+            // iron ore (gold) among the rocks: on two tiles in three
+            if !mix(seed, coord.q, coord.r, 0x0DE).is_multiple_of(3) {
                 out.push(place(2, &GROVE_ORE, 70));
             }
         }
@@ -480,7 +505,7 @@ mod tests {
             land += 1;
             // [food, wood, stone, gold]
             let s = nearby_supply(&config, centre, 6);
-            if s[0] >= 3 && s[1] >= 3 && s[2] >= 3 && s[3] >= 1 {
+            if s[0] >= 3 && s[1] >= 3 && s[2] >= 3 && s[3] >= 5 {
                 stocked += 1;
             }
         }

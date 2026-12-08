@@ -104,6 +104,9 @@ impl AppError {
                 tol_world::TerritoryError::UnderOccupation => {
                     (StatusCode::CONFLICT, "UNDER_OCCUPATION")
                 }
+                tol_world::TerritoryError::HiveTooSmall(_) => {
+                    (StatusCode::UNPROCESSABLE_ENTITY, "HIVE_TOO_SMALL")
+                }
                 tol_world::TerritoryError::World(tol_world::WorldError::ChunkOutOfBounds {
                     ..
                 }) => (StatusCode::BAD_REQUEST, "CHUNK_OUT_OF_BOUNDS"),

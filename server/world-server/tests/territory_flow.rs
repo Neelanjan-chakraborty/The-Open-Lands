@@ -249,12 +249,23 @@ async fn a_province_is_captured_after_occupation_with_its_buildings_and_history(
     while province::province_of(b.center) == province::province_of(a.center) {
         b = h.open_player().await;
     }
-    let tiles = h.claim_in_one_province(&b, a.center, 2).await;
+    let mut tiles = h.claim_in_one_province(&b, a.center, 5).await;
     h.set_amounts(b.id, 1_000, 1_000, 1_000, 1_000).await;
-    h.service
-        .queue_build(b.id, tiles[0], tol_model::BuildingKind::Farm)
-        .await
-        .unwrap();
+    // some tiles are obstructed by props (rocks, ore): the farm goes on the first that is free, and that tile
+    // becomes `tiles[0]`
+    let mut built = false;
+    for i in 0..tiles.len() {
+        if h.service
+            .queue_build(b.id, tiles[i], tol_model::BuildingKind::Farm)
+            .await
+            .is_ok()
+        {
+            tiles.swap(0, i);
+            built = true;
+            break;
+        }
+    }
+    assert!(built, "some claimed tile takes a farm");
     h.clock.advance(TimeDelta::seconds(200));
     assert_eq!(
         h.service
@@ -338,7 +349,7 @@ async fn a_province_is_captured_after_occupation_with_its_buildings_and_history(
             a.id.as_uuid()
         )
         .await,
-        2
+        tiles.len() as i64
     );
     assert_eq!(
         h.count(
@@ -346,7 +357,7 @@ async fn a_province_is_captured_after_occupation_with_its_buildings_and_history(
             b.id.as_uuid()
         )
         .await,
-        2,
+        tiles.len() as i64,
         "the old ledger rows are closed, not erased"
     );
     let story = h
@@ -802,4 +813,83 @@ async fn busy_routes_wear_into_desire_paths_that_fade() {
     // left alone, it fades away
     h.warp_to(h.clock.now() + TimeDelta::days(12));
     assert!(h.service.traffic(a.center, 12).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_hive_is_one_cheaper_all_or_nothing_purchase() {
+    use tol_core::{hex, rules, worldgen};
+    use tol_world::TerritoryError;
+
+    let Some(h) = harness().await else {
+        eprintln!("DATABASE_URL not set; skipping");
+        return;
+    };
+    let a = h.open_player().await;
+    // the starting land is three rings; a hive centred on the fourth ring reaches over its edge
+    let config = tol_config::WorldConfig::default();
+    let centre = hex::ring(a.center, 4)
+        .into_iter()
+        .find(|c| {
+            rules::hive_tiles(*c)
+                .iter()
+                .filter(|t| {
+                    hex::distance(**t, a.center) >= 4
+                        && worldgen::generate_tile(&config, **t)
+                            .is_some_and(|g| g.terrain.is_claimable())
+                })
+                .count()
+                >= 4
+        })
+        .expect("a hive with four free tiles on the fourth ring");
+
+    // without gold nothing changes
+    h.set_amounts(a.id, 0, 0, 0, 0).await;
+    assert!(matches!(
+        h.service.claim_hive(a.id, centre).await,
+        Err(TerritoryError::InsufficientGold)
+    ));
+    for tile in rules::hive_tiles(centre) {
+        assert!(
+            hex::distance(tile, a.center) < 4 || h.owner(tile).await.is_none(),
+            "a refused hive claims nothing"
+        );
+    }
+
+    h.set_amounts(a.id, 0, 0, 0, 5_000).await;
+    let gold_before = h.amount(a.id, ResourceKind::Gold).await;
+    let outcome = h.service.claim_hive(a.id, centre).await.unwrap();
+    assert!(outcome.tiles.len() >= rules::HIVE_MIN_TILES);
+    // each tile costs its single price less the hive discount, and the saving is the difference
+    let mut single = 0;
+    let mut paid = 0;
+    for tile in &outcome.tiles {
+        let at = tol_model::AxialCoord::new(tile.q, tile.r);
+        let d = hex::distance(at, a.center);
+        let one = rules::claim_cost((d - 1).max(0));
+        single += one;
+        paid += rules::hive_cost(one);
+        assert_eq!(h.owner(at).await, Some(a.id.as_uuid()));
+    }
+    assert_eq!(outcome.gold_spent, paid);
+    assert_eq!(outcome.saved, single - paid);
+    assert!(outcome.saved > 0);
+    assert_eq!(outcome.gold_remaining, gold_before - paid);
+    assert_eq!(h.amount(a.id, ResourceKind::Gold).await, gold_before - paid);
+    let claimed_events = h
+        .count(
+            "SELECT count(*) FROM game_events WHERE player_id = $1 AND event_type = 'territory.claimed' AND (payload->>'hive')::boolean",
+            a.id.as_uuid(),
+        )
+        .await;
+    assert_eq!(claimed_events, outcome.tiles.len() as i64);
+
+    // too far from my land: nothing in reach, so no hive
+    let far = hex::from_offset(
+        (hex::to_offset(a.center).0 + 40).min(250),
+        hex::to_offset(a.center).1,
+    );
+    assert!(matches!(
+        h.service.claim_hive(a.id, far).await,
+        Err(TerritoryError::HiveTooSmall(_))
+    ));
 }

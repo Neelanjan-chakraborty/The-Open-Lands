@@ -103,6 +103,23 @@ pub struct ClaimTileRequest {
     pub r: i32,
 }
 
+/// Buy the tile at `(q, r)` and its six neighbours in one go, at a discount.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClaimHiveRequest {
+    pub q: i32,
+    pub r: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClaimHiveResponse {
+    /// The tiles that were claimed (the ones that are water, owned or out of reach are left out).
+    pub tiles: Vec<TileDto>,
+    pub gold_spent: i64,
+    pub gold_remaining: i64,
+    /// What buying the same tiles one by one would have cost on top.
+    pub saved: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClaimTileResponse {
     pub tile: TileDto,

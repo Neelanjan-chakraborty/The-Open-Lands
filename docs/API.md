@@ -229,9 +229,13 @@ Errors: `400 TILE_OUT_OF_BOUNDS`, `401 UNAUTHORIZED`.
 
 ## Settlements and territory
 
-A player may found one settlement. Founding grants every claimable tile within one hex of the settlement, protects the grant for the configured beginner window (72 hours by default), and records every tile in the ownership ledger. Gold is not spent when founding.
+A player may found one settlement. Founding grants every claimable tile within three hexes of the settlement (up to 37 tiles), protects the grant for the configured beginner window (72 hours by default), and records every tile in the ownership ledger. Gold is not spent when founding.
 
-Claiming costs gold based on distance from the settlement: adjacent expansion (distance 2) costs 75, the next ring (distance 3) costs 100. Tiles must be in bounds, land, unowned, unprotected, adjacent to the player's territory, and within the maximum supply distance (3, plus the settlement level's supply bonus).
+Claiming costs gold based on distance from the settlement (`50 + 25 * (distance - 1)`): the first ring beyond the starting land (distance 4) costs 125, the next (distance 5) costs 150. Tiles must be in bounds, land, unowned, unprotected, adjacent to the player's territory, and within the maximum supply distance (5, plus the settlement level's supply bonus).
+
+### `POST /api/v1/territory/hives`
+
+`{ q, r }`: buy the tile and its six neighbours in one purchase, 30% cheaper than buying them one by one (`tol_core::rules::HIVE_DISCOUNT_PERCENT`). Tiles that are water, outside the map, owned, protected or out of reach are left out; fewer than 3 claimable tiles is `422 HIVE_TOO_SMALL`. All or nothing: gold is taken once (`409 INSUFFICIENT_GOLD` leaves everything as it was). Returns `{ tiles, gold_spent, gold_remaining, saved }`. Each tile writes the usual ledger rows and a `territory.claimed` event with `hive: true`.
 
 ### `GET /api/v1/player/resources`
 

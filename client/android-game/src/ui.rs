@@ -97,6 +97,8 @@ pub(crate) enum Action {
     Cancel,
     /// Claim the selected free tile.
     Claim,
+    /// Buy the tile and its neighbours in one go, at a discount.
+    ClaimHive,
     /// Choose an army to send somewhere.
     PickArmy(ArmyId),
     /// Confirm the march to the selected tile.
@@ -132,6 +134,8 @@ pub(crate) enum Action {
     Noop,
     /// Fold the minimap in or out.
     ToggleMap,
+    /// Fly the camera back to the capital.
+    MapHome,
     /// Open or close a drawer of the left sidebar.
     Sidebar(crate::sidebar::Tab),
     ChatTab(crate::sidebar::ChatTab),
@@ -396,6 +400,11 @@ fn pointer(
                         (Action::NameSuggest(i), _) => {
                             modes.name.click = Some(crate::namescreen::Click::Suggest(i));
                         }
+                        (Action::MapHome, _) => {
+                            if let Some(home) = modes.session.state.home {
+                                modes.pan.0 = Some(crate::world::tile_pos(home));
+                            }
+                        }
                         (Action::ToggleMap, _) => {
                             modes.map.0 = !modes.map.0;
                             if modes.map.0 {
@@ -492,6 +501,7 @@ fn pointer(
                             api.send(Command::Recruit { troops });
                         }
                         (Action::Claim, Some((q, r))) => api.send(Command::Claim { q, r }),
+                        (Action::ClaimHive, Some((q, r))) => api.send(Command::ClaimHive { q, r }),
                         (Action::Place, Some((q, r))) => {
                             if let Some(kind) = modes.placing.0.take() {
                                 api.send(Command::Build { kind, q, r });
@@ -700,8 +710,18 @@ fn what_is_at<'a>(s: &'a ApiState, tile: (i32, i32)) -> Here<'a> {
 /// Why a tile cannot be claimed, or its gold cost. Mirrors the server's checks the client can know: the server
 /// still decides (it also knows other players' land and protection).
 fn claim_view(s: &ApiState, world: &WorldMap, tile: (i32, i32)) -> Result<i64, &'static str> {
+    claim_view_with(s, world, tile, &s.territory)
+}
+
+/// [`claim_view`] as if `owned` were my land (a hive claims its tiles one after another).
+fn claim_view_with(
+    s: &ApiState,
+    world: &WorldMap,
+    tile: (i32, i32),
+    owned: &std::collections::HashSet<(i32, i32)>,
+) -> Result<i64, &'static str> {
     let at = AxialCoord::new(tile.0, tile.1);
-    if s.territory.contains(&tile) {
+    if owned.contains(&tile) {
         return Err("already yours");
     }
     if s.foreign_tiles().iter().any(|t| (t.q, t.r) == tile) {
@@ -713,7 +733,7 @@ fn claim_view(s: &ApiState, world: &WorldMap, tile: (i32, i32)) -> Result<i64, &
     }
     if !hex::neighbors(at)
         .iter()
-        .any(|n| s.territory.contains(&(n.q, n.r)))
+        .any(|n| owned.contains(&(n.q, n.r)))
     {
         return Err("claim land next to your territory");
     }
@@ -725,6 +745,42 @@ fn claim_view(s: &ApiState, world: &WorldMap, tile: (i32, i32)) -> Result<i64, &
         return Err("too far from your supply");
     }
     Ok(tol_core::rules::claim_cost((distance - 1).max(0)))
+}
+
+/// What buying the hive around `centre` would do: (tiles, gold, gold saved). The tiles are claimed one after
+/// another as on the server, so those that only touch the block still count. `None` if fewer than
+/// [`tol_core::rules::HIVE_MIN_TILES`] tiles can be had.
+fn hive_view(s: &ApiState, world: &WorldMap, centre: (i32, i32)) -> Option<(usize, i64, i64)> {
+    let mut owned = s.territory.clone();
+    let mut pending: Vec<(i32, i32)> =
+        tol_core::rules::hive_tiles(AxialCoord::new(centre.0, centre.1))
+            .iter()
+            .map(|c| (c.q, c.r))
+            .collect();
+    let home = s.home.map(|(q, r)| AxialCoord::new(q, r));
+    pending.sort_by_key(|t| home.map_or(0, |h| hex::distance(AxialCoord::new(t.0, t.1), h)));
+    let (mut count, mut paid, mut single) = (0, 0, 0);
+    loop {
+        let before = count;
+        let mut left = Vec::new();
+        for tile in pending {
+            match claim_view_with(s, world, tile, &owned) {
+                Ok(cost) => {
+                    count += 1;
+                    single += cost;
+                    paid += tol_core::rules::hive_cost(cost);
+                    owned.insert(tile);
+                }
+                Err(why) if why.starts_with("claim land next to") => left.push(tile),
+                Err(_) => {}
+            }
+        }
+        if count == before || left.is_empty() {
+            break;
+        }
+        pending = left;
+    }
+    (count >= tol_core::rules::HIVE_MIN_TILES).then_some((count, paid, single - paid))
 }
 
 /// Judge placing `kind` anchored on `anchor` with the same rule the server enforces.
@@ -1274,14 +1330,33 @@ fn rebuild_panel(
             }
             Here::Nothing => {
                 if !mine {
+                    let gold = s.economy.as_ref().map_or(0, |e| {
+                        e.resources
+                            .iter()
+                            .find(|x| x.resource == ResourceKind::Gold)
+                            .map_or(0, |x| x.amount)
+                    });
+                    let hive = hive_view(s, &world, (q, r));
+                    let hive_button = |p: &mut ChildSpawnerCommands| {
+                        if let Some((tiles, cost, saved)) = hive {
+                            text_line(
+                                p,
+                                format!("Hive: {tiles} tiles, {saved} gold cheaper"),
+                                12.0,
+                                DIM,
+                            );
+                            button(
+                                p,
+                                Action::ClaimHive,
+                                gold >= cost,
+                                "Claim hive",
+                                Some(format!("{cost} gold")),
+                                Val::Percent(100.0),
+                            );
+                        }
+                    };
                     match claim_view(s, &world, (q, r)) {
                         Ok(cost) => {
-                            let gold = s.economy.as_ref().map_or(0, |e| {
-                                e.resources
-                                    .iter()
-                                    .find(|x| x.resource == ResourceKind::Gold)
-                                    .map_or(0, |x| x.amount)
-                            });
                             text_line(p, "Free land next to yours.", 14.0, INK);
                             text_line(
                                 p,
@@ -1297,8 +1372,12 @@ fn rebuild_panel(
                                 Some(format!("{cost} gold")),
                                 Val::Percent(100.0),
                             );
+                            hive_button(p);
                         }
-                        Err(why) => text_line(p, format!("Cannot claim: {why}."), 14.0, DIM),
+                        Err(why) => {
+                            text_line(p, format!("Cannot claim this tile: {why}."), 14.0, DIM);
+                            hive_button(p);
+                        }
                     }
                     return;
                 }

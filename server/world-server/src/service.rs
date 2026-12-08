@@ -473,7 +473,121 @@ impl WorldService {
         if !tile.terrain.is_claimable() {
             return Err(TerritoryError::Water);
         }
+        let (mut transaction, ctx) = self.begin_claims(player_id).await?;
+        let plan = self
+            .check_claim(&mut transaction, player_id, &ctx, coord, false)
+            .await?;
+        let gold_remaining = Self::charge_gold(&mut transaction, player_id, plan.cost).await?;
+        let claimed = self
+            .apply_claim(
+                &mut transaction,
+                player_id,
+                coord,
+                plan.target,
+                (plan.cost, plan.distance),
+                Some(gold_remaining),
+                false,
+            )
+            .await?;
+        transaction.commit().await?;
+        Ok(ClaimOutcome {
+            tile: claimed,
+            gold_spent: plan.cost,
+            gold_remaining,
+            distance_from_supply: plan.distance,
+        })
+    }
 
+    /// Claim a hive: the tile at `center` and its six neighbours, in one purchase at a discount
+    /// ([`rules::HIVE_DISCOUNT_PERCENT`]). Tiles that are water, outside the map, owned, protected or out of reach
+    /// are left out; fewer than [`rules::HIVE_MIN_TILES`] claimable tiles refuses the whole purchase. All or
+    /// nothing: the gold is taken once, and any failure leaves everything as it was.
+    pub async fn claim_hive(
+        &self,
+        player_id: PlayerId,
+        center: AxialCoord,
+    ) -> Result<HiveOutcome, TerritoryError> {
+        let config = self.config();
+        let mut land = Vec::new();
+        for coord in rules::hive_tiles(center) {
+            if worldgen::contains(&config, coord) && self.tile(coord).await?.terrain.is_claimable()
+            {
+                land.push(coord);
+            }
+        }
+        if land.len() < rules::HIVE_MIN_TILES {
+            return Err(TerritoryError::HiveTooSmall(rules::HIVE_MIN_TILES));
+        }
+        let (mut transaction, ctx) = self.begin_claims(player_id).await?;
+        // the tiles closest to my land first, so the block grows outward; the rest follow as it does
+        land.sort_by_key(|c| {
+            ctx.settlements
+                .iter()
+                .map(|s| hex::distance(*c, *s))
+                .min()
+                .unwrap_or(i32::MAX)
+        });
+        let (mut claimed, mut total, mut singles) = (Vec::new(), 0_i64, 0_i64);
+        let mut pending = land;
+        while !pending.is_empty() {
+            let mut left = Vec::new();
+            let before = claimed.len();
+            for coord in pending {
+                match self
+                    .check_claim(&mut transaction, player_id, &ctx, coord, true)
+                    .await
+                {
+                    Ok(plan) => {
+                        total += plan.cost;
+                        singles += plan.single_cost;
+                        let tile = self
+                            .apply_claim(
+                                &mut transaction,
+                                player_id,
+                                coord,
+                                plan.target,
+                                (plan.cost, plan.distance),
+                                None,
+                                true,
+                            )
+                            .await?;
+                        claimed.push(tile);
+                    }
+                    // not claimable right now; one that only lacked a neighbour may follow the others
+                    Err(TerritoryError::NoSupplyConnection) => left.push(coord),
+                    Err(
+                        TerritoryError::AlreadyOwned
+                        | TerritoryError::Protected
+                        | TerritoryError::UnderOccupation
+                        | TerritoryError::TooFarFromSupply,
+                    ) => {}
+                    Err(other) => return Err(other),
+                }
+            }
+            if claimed.len() == before {
+                break;
+            }
+            pending = left;
+        }
+        if claimed.len() < rules::HIVE_MIN_TILES {
+            return Err(TerritoryError::HiveTooSmall(rules::HIVE_MIN_TILES));
+        }
+        let gold_remaining = Self::charge_gold(&mut transaction, player_id, total).await?;
+        transaction.commit().await?;
+        Ok(HiveOutcome {
+            tiles: claimed,
+            gold_spent: total,
+            gold_remaining,
+            saved: singles - total,
+        })
+    }
+
+    /// Open the claim transaction: settle the player's economy, check the kingdom's expansion policy and read
+    /// where the capital is.
+    async fn begin_claims(
+        &self,
+        player_id: PlayerId,
+    ) -> Result<(Transaction<'static, Postgres>, ClaimContext), TerritoryError> {
         let (mut transaction, settlement_level, in_refuge) = self
             .begin_settled_for_claim(player_id)
             .await
@@ -504,27 +618,47 @@ impl WorldService {
         .bind(player_id.as_uuid())
         .fetch_all(&mut *transaction)
         .await?;
-        let settlement_coords = rows
+        let settlements = rows
             .into_iter()
             .map(|(q, r)| AxialCoord::new(q, r))
             .collect::<Vec<_>>();
-        if settlement_coords.is_empty() {
+        if settlements.is_empty() {
             return Err(TerritoryError::NoSupplyConnection);
         }
         let supply_bonus = self
             .economy()
             .settlement_level(settlement_level)
             .map_or(0, |def| def.supply_bonus);
-        let distance = settlement_coords
+        Ok((
+            transaction,
+            ClaimContext {
+                settlements,
+                supply_bonus,
+                in_refuge,
+            },
+        ))
+    }
+
+    /// Every rule for claiming `coord`, in the order the player meets them; nothing is written. `hive` applies the
+    /// hive discount to the price.
+    async fn check_claim(
+        &self,
+        transaction: &mut Transaction<'static, Postgres>,
+        player_id: PlayerId,
+        ctx: &ClaimContext,
+        coord: AxialCoord,
+        hive: bool,
+    ) -> Result<ClaimPlan, TerritoryError> {
+        let distance = ctx
+            .settlements
             .iter()
             .map(|settlement| hex::distance(coord, *settlement))
             .min()
             .unwrap_or(i32::MAX);
-        if distance > rules::max_supply_distance(supply_bonus) {
+        if distance > rules::max_supply_distance(ctx.supply_bonus) {
             return Err(TerritoryError::TooFarFromSupply);
         }
-
-        let target = self.load_tile_for_update(&mut transaction, coord).await?;
+        let target = self.load_tile_for_update(transaction, coord).await?;
         if target.owner_player_id.is_some() {
             return Err(TerritoryError::AlreadyOwned);
         }
@@ -534,14 +668,12 @@ impl WorldService {
         {
             return Err(TerritoryError::Protected);
         }
-
         if !self
-            .has_supply_adjacent(&mut transaction, player_id, coord)
+            .has_supply_adjacent(transaction, player_id, coord)
             .await?
         {
             return Err(TerritoryError::NoSupplyConnection);
         }
-
         let center = tol_core::province::province_of(coord);
         let (occupied,): (bool,) = sqlx::query_as(
             "SELECT EXISTS (SELECT 1 FROM sieges s JOIN provinces p ON p.id = s.province_id \
@@ -552,13 +684,13 @@ impl WorldService {
         .bind(self.world.id)
         .bind(center.q)
         .bind(center.r)
-        .fetch_one(&mut *transaction)
+        .fetch_one(&mut **transaction)
         .await?;
         if occupied {
             return Err(TerritoryError::UnderOccupation);
         }
         let mut cost = rules::claim_cost((distance - 1).max(0));
-        if in_refuge {
+        if ctx.in_refuge {
             cost = cost * (100 - self.economy().refuge.discount_percent) / 100;
         }
         let restitution: Option<(Option<Uuid>, Option<DateTime<Utc>>)> = sqlx::query_as(
@@ -569,7 +701,7 @@ impl WorldService {
         .bind(self.world.id)
         .bind(center.q)
         .bind(center.r)
-        .fetch_optional(&mut *transaction)
+        .fetch_optional(&mut **transaction)
         .await?;
         if let Some((Some(who), Some(until))) = restitution
             && who == player_id.as_uuid()
@@ -577,7 +709,25 @@ impl WorldService {
         {
             cost = cost * (100 - self.economy().territory.restitution_discount_percent) / 100;
         }
-        let gold_remaining: Option<(i64,)> = sqlx::query_as(
+        let single_cost = cost;
+        if hive {
+            cost = rules::hive_cost(cost);
+        }
+        Ok(ClaimPlan {
+            target,
+            distance,
+            cost,
+            single_cost,
+        })
+    }
+
+    /// Take `amount` gold, or fail with [`TerritoryError::InsufficientGold`]; returns what is left.
+    async fn charge_gold(
+        transaction: &mut Transaction<'static, Postgres>,
+        player_id: PlayerId,
+        amount: i64,
+    ) -> Result<i64, TerritoryError> {
+        let remaining: Option<(i64,)> = sqlx::query_as(
             r#"
             UPDATE player_resources
             SET amount = amount - $2
@@ -586,14 +736,28 @@ impl WorldService {
             "#,
         )
         .bind(player_id.as_uuid())
-        .bind(cost)
+        .bind(amount)
         .bind(ResourceKind::Gold.code())
-        .fetch_optional(&mut *transaction)
+        .fetch_optional(&mut **transaction)
         .await?;
-        let Some((gold_remaining,)) = gold_remaining else {
-            return Err(TerritoryError::InsufficientGold);
-        };
+        remaining
+            .map(|(gold,)| gold)
+            .ok_or(TerritoryError::InsufficientGold)
+    }
 
+    /// Write one claim: the tile, the ownership ledger, the province bookkeeping and the audit event. The gold is
+    /// the caller's business.
+    #[allow(clippy::too_many_arguments)]
+    async fn apply_claim(
+        &self,
+        transaction: &mut Transaction<'static, Postgres>,
+        player_id: PlayerId,
+        coord: AxialCoord,
+        target: TileRow,
+        (cost, distance): (i64, i32),
+        gold_remaining: Option<i64>,
+        hive: bool,
+    ) -> Result<WorldTile, TerritoryError> {
         sqlx::query(
             r#"
             UPDATE world_tiles
@@ -603,7 +767,7 @@ impl WorldService {
         )
         .bind(player_id.as_uuid())
         .bind(target.id)
-        .execute(&mut *transaction)
+        .execute(&mut **transaction)
         .await?;
 
         sqlx::query(
@@ -616,10 +780,10 @@ impl WorldService {
         .bind(self.world.id)
         .bind(target.id)
         .bind(player_id.as_uuid())
-        .execute(&mut *transaction)
+        .execute(&mut **transaction)
         .await?;
 
-        self.note_claim(&mut transaction, coord, player_id.as_uuid(), false)
+        self.note_claim(transaction, coord, player_id.as_uuid(), false)
             .await?;
 
         sqlx::query(
@@ -637,22 +801,15 @@ impl WorldService {
             "cost": cost,
             "distance_from_supply": distance,
             "gold_remaining": gold_remaining,
+            "hive": hive,
         }))
-        .execute(&mut *transaction)
+        .execute(&mut **transaction)
         .await?;
-
-        transaction.commit().await?;
 
         let mut claimed = target.into_model(self.world.world_id())?;
         claimed.owner_player_id = Some(player_id);
         claimed.protected_until = None;
-
-        Ok(ClaimOutcome {
-            tile: claimed,
-            gold_spent: cost,
-            gold_remaining,
-            distance_from_supply: distance,
-        })
+        Ok(claimed)
     }
 
     /// The player's capital, if founded.
@@ -747,7 +904,7 @@ impl WorldService {
             );
         {
             for (coord, need_meadow) in candidates {
-                let roomy = hex::spiral(coord, rules::STARTING_TERRITORY_RADIUS)
+                let roomy = hex::spiral(coord, rules::SPAWN_CLEAR_RADIUS)
                     .into_iter()
                     .all(|tile_coord| {
                         worldgen::generate_tile(&config, tile_coord)
@@ -886,6 +1043,32 @@ pub struct FoundSettlementOutcome {
     pub settlement: Settlement,
     pub granted_tiles: Vec<WorldTile>,
     pub protected_until: DateTime<Utc>,
+}
+
+/// What a claim transaction knows about the player: where the capital is and what reaches from it.
+struct ClaimContext {
+    settlements: Vec<AxialCoord>,
+    supply_bonus: i32,
+    in_refuge: bool,
+}
+
+/// A claim that passed every rule: the locked tile row and what it costs.
+struct ClaimPlan {
+    target: TileRow,
+    distance: i32,
+    /// What is charged (with the hive discount, if it is a hive).
+    cost: i64,
+    /// What the tile costs bought on its own.
+    single_cost: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct HiveOutcome {
+    pub tiles: Vec<WorldTile>,
+    pub gold_spent: i64,
+    pub gold_remaining: i64,
+    /// What buying the same tiles one by one would have cost on top.
+    pub saved: i64,
 }
 
 #[derive(Debug, Clone)]

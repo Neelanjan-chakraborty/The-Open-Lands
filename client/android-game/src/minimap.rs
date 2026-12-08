@@ -1,6 +1,7 @@
 //! The minimap, bottom left: the whole world at one pixel per tile (terrain from the shared generator, painted a
-//! few rows per frame), your land in gold, other players' land in red, your capital as a white dot, and a frame
-//! showing what the camera sees. Press or drag on it to move the camera there.
+//! few rows per frame), your land and other players' land outlined in gold and red, your capital as a white mark,
+//! unexplored land under cloud, and a frame showing what the camera sees. Press or drag on it to move the camera
+//! there; the home button flies the camera back to the capital.
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -14,23 +15,19 @@ use tol_model::{AxialCoord, TerrainType};
 use crate::{
     api::Session,
     art::{GROUND_Y, HEX_SIZE},
+    fog::Explored,
     hud::{HudRect, Icons},
-    ui::{Action, DIM, Tappable},
+    ui::{Action, Tappable},
     world::WorldMap,
 };
 
 const SIZE: f32 = 156.0;
 /// World rows painted per frame while the base map fills in.
 const ROWS_PER_FRAME: i32 = 8;
-/// The four resources every starter camp offers, in the colours of the legend.
-const BLIP_COLOURS: [[u8; 3]; 4] = [
-    [255, 215, 0],
-    [200, 230, 255],
-    [255, 80, 60],
-    [190, 120, 50],
-];
-const GOLD: [u8; 3] = [240, 190, 70];
-const RED: [u8; 3] = [214, 70, 60];
+const GOLD: [u8; 3] = [255, 205, 70];
+const RED: [u8; 3] = [236, 82, 70];
+/// Unexplored land: the colour of the clouds over it.
+const CLOUD: [u8; 3] = [208, 220, 230];
 
 #[derive(Resource)]
 struct MiniMap {
@@ -39,10 +36,9 @@ struct MiniMap {
     height: i32,
     /// Terrain colours, RGBA, row 0 at the top (north).
     base: Vec<u8>,
-    /// The starter camps on land (offset coordinates): each has gold, stone, food and wood within reach.
-    camps: Vec<(i32, i32)>,
     rows_done: i32,
     painted_revision: Option<u64>,
+    painted_explored: u64,
     painted_rows: i32,
     dragging: bool,
 }
@@ -119,15 +115,9 @@ fn setup(
         width: w,
         height: h,
         base: [18, 26, 20, 255].repeat((w * h) as usize),
-        camps: tol_core::props::camp_centres(&world.config)
-            .into_iter()
-            .filter(|c| {
-                worldgen::generate_tile(&world.config, *c).is_some_and(|g| g.terrain.is_claimable())
-            })
-            .map(hex::to_offset)
-            .collect(),
         rows_done: 0,
         painted_revision: None,
+        painted_explored: u64::MAX,
         painted_rows: -1,
         dragging: false,
     });
@@ -178,56 +168,31 @@ fn setup(
                         },
                         BorderColor::all(Color::WHITE),
                     ));
-                // legend
-                frame
-                    .spawn(Node {
-                        column_gap: Val::Px(6.0),
-                        justify_content: JustifyContent::SpaceBetween,
-                        ..default()
-                    })
-                    .with_children(|legend| {
-                        for (k, name) in ["Gold", "Stone", "Food", "Wood"].into_iter().enumerate() {
-                            let c = BLIP_COLOURS[k];
-                            legend
-                                .spawn(Node {
-                                    column_gap: Val::Px(3.0),
-                                    align_items: AlignItems::Center,
-                                    ..default()
-                                })
-                                .with_children(|item| {
-                                    item.spawn((
-                                        Node {
-                                            width: Val::Px(8.0),
-                                            height: Val::Px(8.0),
-                                            ..default()
-                                        },
-                                        BackgroundColor(Color::srgb_u8(c[0], c[1], c[2])),
-                                    ));
-                                    item.spawn((
-                                        Text::new(name),
-                                        TextFont::from_font_size(10.0),
-                                        TextColor(DIM),
-                                    ));
-                                });
-                        }
-                    });
             });
-            // the button that folds it in and out
-            root.spawn((
-                Tappable {
-                    action: Action::ToggleMap,
-                    enabled: true,
-                },
-                Node {
-                    width: Val::Px(44.0),
-                    height: Val::Px(44.0),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    ..default()
-                },
-                crate::theme::button(true),
-            ))
-            .with_child(icons.node("ui", "map"));
+            // the buttons: fold the map in and out, and fly home
+            root.spawn(Node {
+                column_gap: Val::Px(4.0),
+                ..default()
+            })
+            .with_children(|row| {
+                for (action, icon) in [(Action::ToggleMap, "map"), (Action::MapHome, "home")] {
+                    row.spawn((
+                        Tappable {
+                            action,
+                            enabled: true,
+                        },
+                        Node {
+                            width: Val::Px(44.0),
+                            height: Val::Px(44.0),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            ..default()
+                        },
+                        crate::theme::button(true),
+                    ))
+                    .with_child(icons.node("ui", icon));
+                }
+            });
         });
 }
 
@@ -261,23 +226,51 @@ fn fill_base(mut map: ResMut<MiniMap>, world: Res<WorldMap>) {
     map.rows_done = end;
 }
 
-fn put(data: &mut [u8], width: i32, height: i32, coord: AxialCoord, rgb: [u8; 3]) {
+/// Blend `rgb` over what is at `coord` by `alpha` (0..=1).
+fn blend(data: &mut [u8], width: i32, height: i32, coord: AxialCoord, rgb: [u8; 3], alpha: f32) {
     let (col, row) = hex::to_offset(coord);
     if col < 0 || row < 0 || col >= width || row >= height {
         return;
     }
     let o = (((height - 1 - row) * width + col) * 4) as usize;
-    data[o..o + 3].copy_from_slice(&rgb);
+    for k in 0..3 {
+        data[o + k] = (f32::from(data[o + k]) * (1.0 - alpha) + f32::from(rgb[k]) * alpha) as u8;
+    }
 }
 
-/// Base terrain plus the ownership overlay, whenever either changed.
-fn paint(mut map: ResMut<MiniMap>, session: Res<Session>, mut images: ResMut<Assets<Image>>) {
+/// Outline and softly fill a set of tiles: the border pixels (a neighbour outside the set) in full colour.
+fn outline(
+    data: &mut [u8],
+    (w, h): (i32, i32),
+    tiles: &std::collections::HashSet<(i32, i32)>,
+    rgb: [u8; 3],
+) {
+    for &(q, r) in tiles {
+        let at = AxialCoord::new(q, r);
+        let edge = hex::neighbors(at)
+            .iter()
+            .any(|n| !tiles.contains(&(n.q, n.r)));
+        blend(data, w, h, at, rgb, if edge { 1.0 } else { 0.38 });
+    }
+}
+
+/// Base terrain, the clouds over unexplored land and the ownership outlines, whenever any of them changed.
+fn paint(
+    mut map: ResMut<MiniMap>,
+    session: Res<Session>,
+    explored: Res<Explored>,
+    mut images: ResMut<Assets<Image>>,
+) {
     let revision = session.state.revision;
-    if map.painted_revision == Some(revision) && map.painted_rows == map.rows_done {
+    if map.painted_revision == Some(revision)
+        && map.painted_rows == map.rows_done
+        && map.painted_explored == explored.rev
+    {
         return;
     }
     map.painted_revision = Some(revision);
     map.painted_rows = map.rows_done;
+    map.painted_explored = explored.rev;
     let (w, h) = (map.width, map.height);
     let Some(mut image) = images.get_mut(&map.image) else {
         return;
@@ -286,44 +279,34 @@ fn paint(mut map: ResMut<MiniMap>, session: Res<Session>, mut images: ResMut<Ass
         return;
     };
     data.copy_from_slice(&map.base);
-    // Camps: four small squares (gold, stone, food, wood) on a dark backdrop, so the places to go stand out.
-    let camps = map.camps.clone();
-    for (col, row) in camps {
-        for dc in -4..=4_i32 {
-            for dr in -4..=4_i32 {
-                put(
-                    data,
-                    w,
-                    h,
-                    hex::from_offset(col + dc, row + dr),
-                    [18, 18, 18],
-                );
-            }
-        }
-        for (k, (ox, oy)) in [(-2, -2), (1, -2), (-2, 1), (1, 1)].into_iter().enumerate() {
-            for (dc, dr) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                put(
-                    data,
-                    w,
-                    h,
-                    hex::from_offset(col + ox + dc, row + oy + dr),
-                    BLIP_COLOURS[k],
-                );
+    // Unexplored land is cloud: a chunk (4x4 tiles) at a time, a little of the terrain showing through.
+    if explored.known() {
+        for row in 0..h {
+            for col in 0..w {
+                let at = hex::from_offset(col, row);
+                if !explored.tile(at.q, at.r) {
+                    blend(data, w, h, at, CLOUD, 0.86);
+                }
             }
         }
     }
     let s = &session.state;
-    for t in s.foreign_tiles() {
-        put(data, w, h, AxialCoord::new(t.q, t.r), RED);
-    }
-    for &(q, r) in &s.territory {
-        put(data, w, h, AxialCoord::new(q, r), GOLD);
-    }
+    let rivals: std::collections::HashSet<(i32, i32)> =
+        s.foreign_tiles().iter().map(|t| (t.q, t.r)).collect();
+    outline(data, (w, h), &rivals, RED);
+    outline(data, (w, h), &s.territory.iter().copied().collect(), GOLD);
     if let Some((q, r)) = s.home {
         // the capital: a white 3x3 mark
         for dq in -1..=1 {
             for dr in -1..=1 {
-                put(data, w, h, AxialCoord::new(q + dq, r + dr), [255, 255, 255]);
+                blend(
+                    data,
+                    w,
+                    h,
+                    AxialCoord::new(q + dq, r + dr),
+                    [255, 255, 255],
+                    1.0,
+                );
             }
         }
     }

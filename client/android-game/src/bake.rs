@@ -480,6 +480,11 @@ fn spawn_clouds(
     ids
 }
 
+/// Clouds over an unexplored chunk: they stay until the chunk is explored and `Parting` is put on them.
+pub fn spawn_fog(commands: &mut Commands, bake: &Bake, chunk: (i32, i32)) -> Vec<Entity> {
+    spawn_clouds(commands, bake, chunk, false)
+}
+
 pub fn drift_clouds(
     time: Res<Time>,
     mut commands: Commands,

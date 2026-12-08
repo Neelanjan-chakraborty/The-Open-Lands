@@ -110,7 +110,7 @@ pub struct Member {
     pub id: u32,
     pub hp: u8,
     pub task: Task,
-    pos: Vec2,
+    pub pos: Vec2,
     heading: Vec2,
     clock: f32,
     /// What is being carried.

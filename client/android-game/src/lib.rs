@@ -5,6 +5,7 @@ mod armies;
 mod art;
 mod bake;
 mod camera;
+mod fog;
 mod google;
 mod hud;
 mod live;
@@ -82,6 +83,7 @@ pub fn main() {
             tutorial::TutorialPlugin,
             share::SharePlugin,
             google::GooglePlugin,
+            fog::FogPlugin,
         ))
         .add_systems(PreStartup, theme::load)
         .add_systems(Startup, setup)

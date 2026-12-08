@@ -53,6 +53,8 @@ pub enum TerritoryError {
     UnderOccupation,
     #[error("your kingdom's policy restricts expansion to governors")]
     PolicyForbids,
+    #[error("a hive needs at least {0} free tiles in reach")]
+    HiveTooSmall(usize),
 }
 
 /// Gameplay rejections from the economy and construction commands.

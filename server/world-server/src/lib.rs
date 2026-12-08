@@ -46,7 +46,7 @@ pub use profile::{
     TierView,
 };
 pub use record::WorldRecord;
-pub use service::{ClaimOutcome, FoundSettlementOutcome, WorldService};
+pub use service::{ClaimOutcome, FoundSettlementOutcome, HiveOutcome, WorldService};
 pub use social::{AllianceProposalRow, AllianceRow, Board, ChatRow, ChatTarget, LeaderboardEntry};
 pub use spacetime::{HttpTransport, SpacetimeConfig, SpacetimeSink, Transport, event_args};
 pub use territory::{HomelandView, ProvinceView, ReconcileReport, SiegeRow};

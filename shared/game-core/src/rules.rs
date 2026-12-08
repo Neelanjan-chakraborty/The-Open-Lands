@@ -4,7 +4,7 @@ use thiserror::Error;
 use tol_model::{AxialCoord, KingdomId, PlayerId, TerrainType};
 
 /// Maximum number of tiles from a supplied territory that a player may claim.
-pub const DEFAULT_MAX_SUPPLY_DISTANCE: i32 = 3;
+pub const DEFAULT_MAX_SUPPLY_DISTANCE: i32 = 5;
 
 /// Maximum claim distance for a settlement with the given supply bonus.
 #[must_use]
@@ -13,7 +13,11 @@ pub fn max_supply_distance(supply_bonus: i32) -> i32 {
 }
 
 /// Territory granted around a new settlement, measured in hex rings.
-pub const STARTING_TERRITORY_RADIUS: i32 = 1;
+pub const STARTING_TERRITORY_RADIUS: i32 = 3;
+
+/// A settlement is founded only where every tile within this many rings is claimable land (the rest of the
+/// starting territory may include the odd bit of water, which is simply not granted).
+pub const SPAWN_CLEAR_RADIUS: i32 = 1;
 
 /// Minimum distance between two settlements in the same world.
 pub const MIN_SETTLEMENT_SPACING: i32 = 8;
@@ -27,6 +31,25 @@ pub const CLAIM_COST_PER_DISTANCE: i64 = 25;
 #[must_use]
 pub fn claim_cost(distance_from_supply: i32) -> i64 {
     BASE_CLAIM_COST + i64::from(distance_from_supply.max(0)) * CLAIM_COST_PER_DISTANCE
+}
+
+/// Buying a hive (a tile and its six neighbours) in one go costs this much less than buying them one by one.
+pub const HIVE_DISCOUNT_PERCENT: i64 = 30;
+
+/// A hive that would claim fewer tiles than this is refused (the rest are water, owned or out of reach).
+pub const HIVE_MIN_TILES: usize = 3;
+
+/// The seven tiles of the hive around `center`: the centre first, then its neighbours.
+#[must_use]
+pub fn hive_tiles(center: AxialCoord) -> [AxialCoord; 7] {
+    let n = crate::hex::neighbors(center);
+    [center, n[0], n[1], n[2], n[3], n[4], n[5]]
+}
+
+/// What one tile of a hive costs, given what it would cost on its own.
+#[must_use]
+pub fn hive_cost(single_cost: i64) -> i64 {
+    single_cost * (100 - HIVE_DISCOUNT_PERCENT) / 100
 }
 
 /// Where a refugee camp is pitched after a capital falls: empty ground first,
@@ -253,5 +276,22 @@ mod tests {
             validate_settlement(&check),
             Err(SettlementRejection::TooClose)
         );
+    }
+
+    #[test]
+    fn a_hive_is_a_tile_and_its_six_neighbours_and_is_cheaper_than_buying_singly() {
+        let centre = AxialCoord::new(10, 10);
+        let tiles = hive_tiles(centre);
+        assert_eq!(tiles[0], centre);
+        assert_eq!(
+            tiles
+                .iter()
+                .filter(|t| crate::hex::distance(**t, centre) == 1)
+                .count(),
+            6
+        );
+        assert_eq!(hive_cost(100), 70);
+        assert!(hive_cost(claim_cost(2)) < claim_cost(2));
+        assert_eq!(hive_cost(0), 0);
     }
 }

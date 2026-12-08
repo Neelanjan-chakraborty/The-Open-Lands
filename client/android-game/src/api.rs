@@ -48,6 +48,11 @@ pub enum Command {
     },
     Collect,
     /// Claim a free tile next to my territory.
+    /// Buy the tile and its six neighbours in one go, at a discount.
+    ClaimHive {
+        q: i32,
+        r: i32,
+    },
     Claim {
         q: i32,
         r: i32,
@@ -805,6 +810,24 @@ fn handle(http: &Http, shared: &Arc<Mutex<ApiState>>, command: Command) -> Resul
             set(shared, |s| {
                 s.profile = Some(profile);
                 s.message = Some(format!("Welcome, {name}!"));
+            });
+        }
+        Command::ClaimHive { q, r } => {
+            let body = serde_json::to_value(tol_protocol::territory::ClaimHiveRequest { q, r })
+                .map_err(Failure::net)?;
+            let done: tol_protocol::territory::ClaimHiveResponse =
+                http.call("POST", "/territory/hives", Some(body))?;
+            let territory: TerritoryResponse = http.call("GET", "/territory", None)?;
+            let economy: EconomySnapshotResponse = http.call("GET", "/economy", None)?;
+            set(shared, |s| {
+                s.territory = territory.tiles.iter().map(|t| (t.q, t.r)).collect();
+                s.set_economy(economy);
+                s.message = Some(format!(
+                    "Claimed {} tiles for {} gold (saved {})",
+                    done.tiles.len(),
+                    done.gold_spent,
+                    done.saved
+                ));
             });
         }
         Command::Claim { q, r } => {
