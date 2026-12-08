@@ -296,7 +296,7 @@ impl Default for MilitaryConfig {
             desertion_interval_seconds: 3_600,
             desertion_percent: 10,
             joint_defence_supply_cap: 20,
-            sight_settlement: 5,
+            sight_settlement: 16,
             sight_army: 3,
             sight_tile: 1,
         }

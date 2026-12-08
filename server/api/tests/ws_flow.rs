@@ -111,9 +111,15 @@ async fn connect(
     addr: SocketAddr,
     token: Option<&str>,
 ) -> Result<Socket, tokio_tungstenite::tungstenite::Error> {
-    let mut request = format!("ws://{addr}/api/v1/battles/live/ws")
-        .into_client_request()
-        .unwrap();
+    connect_to(addr, "/api/v1/battles/live/ws", token).await
+}
+
+async fn connect_to(
+    addr: SocketAddr,
+    path: &str,
+    token: Option<&str>,
+) -> Result<Socket, tokio_tungstenite::tungstenite::Error> {
+    let mut request = format!("ws://{addr}{path}").into_client_request().unwrap();
     if let Some(token) = token {
         request
             .headers_mut()
@@ -637,4 +643,73 @@ async fn the_link_token_is_accepted_by_the_real_mirror_module() {
         .unwrap();
     let rows: serde_json::Value = rows.body_mut().read_json().unwrap();
     assert_eq!(rows[0]["rows"].as_array().unwrap().len(), 1);
+}
+
+/// The next presence snapshot (binary frame) on a world socket.
+async fn next_snapshot(socket: &mut Socket) -> Vec<tol_protocol::presence::RemoteCrewDto> {
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(5), socket.next())
+            .await
+            .expect("the server answers in time")
+            .expect("the socket stays open")
+            .expect("a readable frame");
+        if let Message::Binary(frame) = message
+            && let Some(snapshot) = tol_protocol::presence::decode_snapshot(&frame)
+        {
+            return snapshot;
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_world_socket_relays_builders_between_players() {
+    use tol_protocol::presence::{CrewMarkDto, encode_client};
+
+    let Some((pool, clock, service, addr)) = boot(None).await else {
+        eprintln!("DATABASE_URL not set; skipping");
+        return;
+    };
+    let a = add_player(&pool, &service, &clock).await;
+    let b = add_player(&pool, &service, &clock).await;
+    assert!(
+        connect_to(addr, "/api/v1/live/world", None).await.is_err(),
+        "the world socket needs a token"
+    );
+    let mut sa = connect_to(addr, "/api/v1/live/world", Some(&a.token))
+        .await
+        .unwrap();
+    let mut sb = connect_to(addr, "/api/v1/live/world", Some(&b.token))
+        .await
+        .unwrap();
+    let mark = CrewMarkDto {
+        id: 3,
+        x: 120.5,
+        y: -40.0,
+        action: 2,
+        back: true,
+        flip: false,
+        carry: 2,
+    };
+    sa.send(Message::binary(encode_client(&[mark])))
+        .await
+        .unwrap();
+    // B hears about A's builder (earlier snapshots may still be empty)
+    let seen = loop {
+        let snapshot = next_snapshot(&mut sb).await;
+        if let Some(other) = snapshot.into_iter().next() {
+            break other;
+        }
+    };
+    assert_eq!(seen.player_id, a.id.as_uuid());
+    assert_eq!(seen.crew, vec![mark]);
+    // A leaves: B is told A's builders are gone
+    drop(sa);
+    loop {
+        if next_snapshot(&mut sb).await.is_empty() {
+            break;
+        }
+    }
+    // garbage from a client is ignored, not fatal
+    sb.send(Message::binary(vec![9, 9, 9])).await.unwrap();
+    sb.send(Message::binary(encode_client(&[]))).await.unwrap();
 }

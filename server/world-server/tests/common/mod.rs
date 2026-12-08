@@ -38,6 +38,7 @@ pub async fn harness_with(territory: TerritoryConfig) -> Option<Harness> {
 
     let military = MilitaryConfig {
         max_move_distance: 40,
+        sight_settlement: 5, // the tests place players close together and expect fog
         ..MilitaryConfig::default()
     };
     let economy = EconomyConfig {

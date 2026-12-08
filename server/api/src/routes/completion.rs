@@ -22,6 +22,8 @@ pub struct VisionQuery {
     q: Option<i32>,
     r: Option<i32>,
     radius: Option<i32>,
+    /// `false` leaves the tile list out (for frequent refreshes of the moving parts).
+    tiles: Option<bool>,
 }
 
 pub async fn vision(
@@ -31,10 +33,11 @@ pub async fn vision(
 ) -> Result<Json<VisionResponse>, AppError> {
     let view = state
         .world
-        .vision(
+        .vision_with(
             user.player_id,
             AxialCoord::new(query.q.unwrap_or(0), query.r.unwrap_or(0)),
             query.radius.unwrap_or(6),
+            query.tiles.unwrap_or(true),
         )
         .await?;
     Ok(Json(VisionResponse {
@@ -47,6 +50,7 @@ pub async fn vision(
                 owner_player_id: b.owner,
                 kind: b.kind,
                 level: b.level,
+                site: b.site,
             })
             .collect(),
         settlements: view

@@ -105,6 +105,9 @@ pub struct VisibleBuildingDto {
     pub owner_player_id: Uuid,
     pub kind: i16,
     pub level: i32,
+    /// A building still going up: when the work started and ends (unix milliseconds).
+    #[serde(default)]
+    pub site: Option<(i64, i64)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -118,7 +121,7 @@ pub struct VisibleSettlementDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VisionResponse {
-    /// Only from allies who share at the `full` level.
+    /// Other players' buildings inside my own sight, and all of those of allies who share at the `full` level.
     #[serde(default)]
     pub buildings: Vec<VisibleBuildingDto>,
     #[serde(default)]

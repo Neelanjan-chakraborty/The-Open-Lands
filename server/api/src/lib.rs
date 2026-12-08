@@ -8,6 +8,7 @@ pub mod auth;
 pub mod config;
 pub mod error;
 pub mod mirror;
+pub mod presence;
 pub mod resources;
 mod routes;
 pub mod state;

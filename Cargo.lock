@@ -7812,6 +7812,7 @@ dependencies = [
  "tol-model",
  "tol-protocol",
  "tol-stdb-client",
+ "tungstenite 0.28.0",
  "ureq",
  "uuid",
 ]

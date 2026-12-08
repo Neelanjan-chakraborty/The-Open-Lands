@@ -70,6 +70,8 @@ pub struct VisibleBuilding {
     pub owner: Uuid,
     pub kind: i16,
     pub level: i32,
+    /// For a building going up: when the work started and when it ends (unix milliseconds).
+    pub site: Option<(i64, i64)>,
 }
 
 /// A partner's settlement, shared only at the `full` level.
@@ -269,7 +271,19 @@ impl WorldService {
         center: AxialCoord,
         radius: i32,
     ) -> Result<VisionView, AllyError> {
-        if !(1..=12).contains(&radius) {
+        self.vision_with(viewer, center, radius, true).await
+    }
+
+    /// [`vision`](Self::vision), optionally without the (large) tile list: for frequent refreshes of just the
+    /// moving parts (armies, buildings, building sites).
+    pub async fn vision_with(
+        &self,
+        viewer: PlayerId,
+        center: AxialCoord,
+        radius: i32,
+        with_tiles: bool,
+    ) -> Result<VisionView, AllyError> {
+        if !(1..=24).contains(&radius) {
             return Err(AllyError::BadRadius);
         }
         let viewer = viewer.as_uuid();
@@ -298,7 +312,10 @@ impl WorldService {
         let (aq, ar, arad) = covered(&allied);
 
         // Tiles: visible through own sight, otherwise through an ally's.
-        let tiles: Vec<(i32, i32, Option<Uuid>, String, bool)> = sqlx::query_as(
+        let tiles: Vec<(i32, i32, Option<Uuid>, String, bool)> = if !with_tiles {
+            Vec::new()
+        } else {
+            sqlx::query_as(
             "SELECT t.q, t.r, t.owner_player_id, t.tile_class, \
                     EXISTS (SELECT 1 FROM unnest($4::int[], $5::int[], $6::int[]) AS s(q, r, rad) \
                             WHERE GREATEST(ABS(t.q - s.q), ABS(t.r - s.r), ABS((t.q - s.q) + (t.r - s.r))) <= s.rad) AS own \
@@ -322,7 +339,8 @@ impl WorldService {
         .bind(&ar)
         .bind(&arad)
         .fetch_all(&mut *tx)
-        .await?;
+        .await?
+        };
         for (q, r, owner, class, by_self) in tiles {
             view.tiles.push(VisibleTile {
                 q,
@@ -375,56 +393,105 @@ impl WorldService {
             }
         }
 
-        // Buildings and settlements: only from partners who share `full`.
+        // Buildings and settlements: anyone's inside my own sight, plus every one of a partner who shares `full`.
         let full_partners: Vec<Uuid> = partners
             .iter()
             .filter(|(_, level)| *level == VisionLevel::Full)
             .map(|(partner, _)| *partner)
             .collect();
-        if !full_partners.is_empty() {
-            let buildings: Vec<(i32, i32, Uuid, i16, i32)> = sqlx::query_as(
-                "SELECT t.q, t.r, b.player_id, b.kind, b.level FROM buildings b \
-                 JOIN world_tiles t ON t.id = b.tile_id \
-                 WHERE b.player_id = ANY($1) AND t.world_id = $2 \
-                   AND GREATEST(ABS(t.q - $3), ABS(t.r - $4), ABS((t.q - $3) + (t.r - $4))) <= $5 \
-                 ORDER BY t.q, t.r LIMIT 1500",
-            )
-            .bind(&full_partners)
-            .bind(self.record().id)
-            .bind(center.q)
-            .bind(center.r)
-            .bind(radius)
-            .fetch_all(&mut *tx)
-            .await?;
-            view.buildings = buildings
+        let buildings: Vec<(i32, i32, Uuid, i16, i32)> = sqlx::query_as(
+            "SELECT t.q, t.r, b.player_id, b.kind, b.level FROM buildings b \
+             JOIN world_tiles t ON t.id = b.tile_id \
+             WHERE t.world_id = $2 AND b.player_id <> $6 \
+               AND GREATEST(ABS(t.q - $3), ABS(t.r - $4), ABS((t.q - $3) + (t.r - $4))) <= $5 \
+               AND (b.player_id = ANY($1) \
+                    OR EXISTS (SELECT 1 FROM unnest($7::int[], $8::int[], $9::int[]) AS s(q, r, rad) \
+                               WHERE GREATEST(ABS(t.q - s.q), ABS(t.r - s.r), ABS((t.q - s.q) + (t.r - s.r))) <= s.rad)) \
+             ORDER BY t.q, t.r LIMIT 1500",
+        )
+        .bind(&full_partners)
+        .bind(self.record().id)
+        .bind(center.q)
+        .bind(center.r)
+        .bind(radius)
+        .bind(viewer)
+        .bind(&oq)
+        .bind(&or)
+        .bind(&orad)
+        .fetch_all(&mut *tx)
+        .await?;
+        view.buildings = buildings
+            .into_iter()
+            .map(|(q, r, owner, kind, level)| VisibleBuilding {
+                q,
+                r,
+                owner,
+                kind,
+                level,
+                site: None,
+            })
+            .collect();
+        // Buildings going up inside my sight (or a `full` partner's): others see the work as it happens.
+        type SiteRow = (i32, i32, Uuid, i16, i32, DateTime<Utc>, DateTime<Utc>);
+        let sites: Vec<SiteRow> = sqlx::query_as(
+            "SELECT t.q, t.r, c.player_id, c.building_kind, c.target_level, c.started_at, c.completes_at \
+             FROM construction_queue c JOIN world_tiles t ON t.id = c.tile_id \
+             WHERE c.status = 'pending' AND c.kind = 'build' AND t.world_id = $2 AND c.player_id <> $6 \
+               AND GREATEST(ABS(t.q - $3), ABS(t.r - $4), ABS((t.q - $3) + (t.r - $4))) <= $5 \
+               AND (c.player_id = ANY($1) \
+                    OR EXISTS (SELECT 1 FROM unnest($7::int[], $8::int[], $9::int[]) AS s(q, r, rad) \
+                               WHERE GREATEST(ABS(t.q - s.q), ABS(t.r - s.r), ABS((t.q - s.q) + (t.r - s.r))) <= s.rad)) \
+             LIMIT 500",
+        )
+        .bind(&full_partners)
+        .bind(self.record().id)
+        .bind(center.q)
+        .bind(center.r)
+        .bind(radius)
+        .bind(viewer)
+        .bind(&oq)
+        .bind(&or)
+        .bind(&orad)
+        .fetch_all(&mut *tx)
+        .await?;
+        view.buildings.extend(
+            sites
                 .into_iter()
-                .map(|(q, r, owner, kind, level)| VisibleBuilding {
+                .map(|(q, r, owner, kind, level, from, to)| VisibleBuilding {
                     q,
                     r,
                     owner,
                     kind,
                     level,
-                })
-                .collect();
-            let settlements: Vec<(i32, i32, Uuid, String, i32)> = sqlx::query_as(
-                "SELECT t.q, t.r, s.player_id, s.name, s.level FROM settlements s \
-                 JOIN world_tiles t ON t.id = s.tile_id WHERE s.player_id = ANY($1) AND t.world_id = $2",
-            )
-            .bind(&full_partners)
-            .bind(self.record().id)
-            .fetch_all(&mut *tx)
-            .await?;
-            view.settlements = settlements
-                .into_iter()
-                .map(|(q, r, owner, name, level)| VisibleSettlement {
-                    q,
-                    r,
-                    owner,
-                    name,
-                    level,
-                })
-                .collect();
-        }
+                    site: Some((from.timestamp_millis(), to.timestamp_millis())),
+                }),
+        );
+        let settlements: Vec<(i32, i32, Uuid, String, i32)> = sqlx::query_as(
+            "SELECT t.q, t.r, s.player_id, s.name, s.level FROM settlements s \
+             JOIN world_tiles t ON t.id = s.tile_id \
+             WHERE t.world_id = $2 AND s.player_id <> $3 \
+               AND (s.player_id = ANY($1) \
+                    OR EXISTS (SELECT 1 FROM unnest($4::int[], $5::int[], $6::int[]) AS o(q, r, rad) \
+                               WHERE GREATEST(ABS(t.q - o.q), ABS(t.r - o.r), ABS((t.q - o.q) + (t.r - o.r))) <= o.rad))",
+        )
+        .bind(&full_partners)
+        .bind(self.record().id)
+        .bind(viewer)
+        .bind(&oq)
+        .bind(&or)
+        .bind(&orad)
+        .fetch_all(&mut *tx)
+        .await?;
+        view.settlements = settlements
+            .into_iter()
+            .map(|(q, r, owner, name, level)| VisibleSettlement {
+                q,
+                r,
+                owner,
+                name,
+                level,
+            })
+            .collect();
 
         // Remembered intel: your own, plus what allies chose to share.
         let mut sharers = partner_ids.clone();

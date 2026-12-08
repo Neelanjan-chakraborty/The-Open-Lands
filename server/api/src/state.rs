@@ -10,6 +10,7 @@ pub struct AppState {
     pub pool: PgPool,
     pub config: Arc<AppConfig>,
     pub world: WorldService,
+    pub presence: crate::presence::Presence,
 }
 
 impl AppState {
@@ -19,6 +20,7 @@ impl AppState {
             pool,
             config,
             world,
+            presence: crate::presence::Presence::default(),
         }
     }
 }

@@ -370,6 +370,8 @@ impl Plugin for WorkersPlugin {
                     sync_crew,
                     sync_construction,
                     drive,
+                    publish_crew,
+                    show_remote_crews,
                     dev_crew_hook,
                     draw_selection,
                     pan_camera,
@@ -1052,6 +1054,200 @@ pub(crate) fn spawn_dust(commands: &mut Commands, at: Vec2) {
                 age: -(k as f32) * 0.05,
             },
         ));
+    }
+}
+
+/// My builders as the server's presence marks: what other players see of them.
+fn crew_marks(crew: &Crew) -> Vec<tol_protocol::presence::CrewMarkDto> {
+    use tol_protocol::presence::ACTIONS;
+    crew.members
+        .iter()
+        .filter(|m| !matches!(m.task, Task::Inside))
+        .map(|m| {
+            let (action, facing, flip) = look_of(m);
+            tol_protocol::presence::CrewMarkDto {
+                id: m.id as u16,
+                x: m.pos.x,
+                y: m.pos.y,
+                action: ACTIONS.iter().position(|a| *a == action).unwrap_or(0) as u8,
+                back: facing == "back",
+                flip,
+                carry: match m.load {
+                    Some((ResourceKind::Food, _)) => 1,
+                    Some((ResourceKind::Wood, _)) => 2,
+                    Some((ResourceKind::Stone, _)) => 3,
+                    Some((ResourceKind::Gold, _)) => 4,
+                    None => 0,
+                },
+            }
+        })
+        .collect()
+}
+
+/// Hand the world connection my builders' marks ten times a second (it sends them only when they changed).
+fn publish_crew(time: Res<Time>, api: Res<Api>, crew: Res<Crew>, mut clock: Local<f32>) {
+    *clock += time.delta_secs();
+    if *clock < 0.1 {
+        return;
+    }
+    *clock = 0.0;
+    api.set_crew(crew_marks(&crew));
+}
+
+/// A builder of another player: drawn where the server last said, gliding there between reports.
+struct Remote {
+    entity: Entity,
+    visual: Option<Entity>,
+    carry: Option<Entity>,
+    pos: Vec2,
+    target: tol_protocol::presence::CrewMarkDto,
+    look: (u8, bool, bool),
+}
+
+/// Other players' builders, by (player, builder).
+#[derive(Default)]
+struct Remotes {
+    by_key: std::collections::HashMap<(Uuid, u16), Remote>,
+    seen: u64,
+}
+
+/// Other players' builders are drawn red, like their land.
+fn rival_colour() -> Color {
+    art::team_colour(0)
+}
+
+fn show_remote_crews(
+    mut commands: Commands,
+    time: Res<Time>,
+    art: Option<Res<Art>>,
+    icons: Res<Icons>,
+    api: Res<Api>,
+    mut remotes: Local<Remotes>,
+    mut transforms: Query<&mut Transform>,
+) {
+    let Some(art) = art else {
+        return;
+    };
+    let dt = time.delta_secs();
+    // a snapshot is everybody, whole: whoever is not in it is gone
+    if let Some(snapshot) = api.crews_since(&mut remotes.seen) {
+        let mut keep = std::collections::HashSet::new();
+        for other in &snapshot {
+            for mark in &other.crew {
+                let key = (other.player_id, mark.id);
+                keep.insert(key);
+                match remotes.by_key.get_mut(&key) {
+                    Some(r) => r.target = *mark,
+                    None => {
+                        let entity = commands
+                            .spawn((
+                                CrewTag,
+                                Transform::from_xyz(mark.x, mark.y, art::depth(mark.y)),
+                                Visibility::default(),
+                            ))
+                            .id();
+                        remotes.by_key.insert(
+                            key,
+                            Remote {
+                                entity,
+                                visual: None,
+                                carry: None,
+                                pos: Vec2::new(mark.x, mark.y),
+                                target: *mark,
+                                look: (u8::MAX, false, false),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        remotes.by_key.retain(|key, r| {
+            if keep.contains(key) {
+                return true;
+            }
+            commands.entity(r.entity).despawn();
+            false
+        });
+    }
+    for r in remotes.by_key.values_mut() {
+        // glide to the last reported place (a snap when it is far, e.g. just came out of the hall)
+        let to = Vec2::new(r.target.x, r.target.y);
+        let gap = to - r.pos;
+        r.pos = if gap.length() > 120.0 {
+            to
+        } else {
+            r.pos + gap * (1.0 - (-14.0 * dt).exp())
+        };
+        if let Ok(mut tr) = transforms.get_mut(r.entity) {
+            tr.translation = Vec3::new(r.pos.x, r.pos.y, art::depth(r.pos.y));
+        }
+        let moving = gap.length() > 1.0;
+        // a builder that is moving is shown walking even if the last report was an idle one
+        let action = if moving && r.target.action == 0 {
+            1
+        } else {
+            r.target.action
+        };
+        let flip = if moving && gap.x.abs() > 0.5 {
+            gap.x < 0.0
+        } else {
+            r.target.flip
+        };
+        let want = (action, r.target.back, flip);
+        if want != r.look || r.visual.is_none() {
+            if let Some(old) = r.visual.take() {
+                commands.entity(old).despawn();
+            }
+            let name = tol_protocol::presence::ACTIONS
+                .get(usize::from(action))
+                .copied()
+                .unwrap_or("idle");
+            let facing = if r.target.back { "back" } else { "front" };
+            let facing = if art.has_worker(name, facing) {
+                facing
+            } else {
+                "front"
+            };
+            r.visual = art::attach_worker(
+                &mut commands,
+                &art,
+                r.entity,
+                name,
+                facing,
+                rival_colour(),
+                flip,
+                true,
+                false,
+            );
+            r.look = want;
+        }
+        let icon_name = match r.target.carry {
+            1 => Some("food"),
+            2 => Some("wood"),
+            3 => Some("stone"),
+            4 => Some("gold"),
+            _ => None,
+        };
+        match (icon_name, r.carry) {
+            (Some(name), None) => {
+                if let Some(sprite) = icons.sprite("economy", name, 16.0) {
+                    r.carry = Some(
+                        commands
+                            .spawn((
+                                sprite,
+                                Transform::from_xyz(0.0, 46.0, 0.05),
+                                ChildOf(r.entity),
+                            ))
+                            .id(),
+                    );
+                }
+            }
+            (None, Some(icon)) => {
+                commands.entity(icon).despawn();
+                r.carry = None;
+            }
+            _ => {}
+        }
     }
 }
 

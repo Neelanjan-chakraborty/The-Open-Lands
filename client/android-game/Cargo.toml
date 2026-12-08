@@ -26,6 +26,7 @@ tol-model.workspace = true
 tol-protocol.workspace = true
 uuid.workspace = true
 ureq = { version = "3", default-features = false, features = ["json"] }
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 tol-stdb-client = { path = "../../spacetime/tol-stdb-client" }
 
 [target.'cfg(target_os = "android")'.dependencies]

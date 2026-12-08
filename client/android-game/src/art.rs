@@ -767,6 +767,19 @@ pub fn spawn_unit(
     facing: &str,
     pos: Vec2,
 ) -> Option<Entity> {
+    spawn_unit_tinted(commands, art, unit, kind, facing, pos, Color::WHITE)
+}
+
+/// [`spawn_unit`], with the sprite multiplied by `tint` (other players' troops are drawn reddish).
+pub fn spawn_unit_tinted(
+    commands: &mut Commands,
+    art: &Art,
+    unit: &str,
+    kind: &'static str,
+    facing: &str,
+    pos: Vec2,
+    tint: Color,
+) -> Option<Entity> {
     let (mirror, facing) = match facing {
         "front_left" => (true, "front"),
         "back_left" => (true, "back"),
@@ -778,7 +791,7 @@ pub fn spawn_unit(
     sprite.rect = Some(Rect::new(0.0, 0.0, m.frame_w as f32, m.frame_h as f32));
     sprite.custom_size = Some(Vec2::new(m.frame_w as f32, m.frame_h as f32) * UNIT_SCALE);
     sprite.flip_x = mirror;
-    sprite.color = sprite.color.with_alpha(0.0);
+    sprite.color = tint.with_alpha(0.0);
     let ax = if mirror {
         m.frame_w - m.anchor[0]
     } else {

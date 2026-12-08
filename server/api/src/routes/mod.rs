@@ -1,6 +1,6 @@
 use axum::{
     Router,
-    extract::DefaultBodyLimit,
+    extract::{DefaultBodyLimit, State},
     http::{HeaderName, HeaderValue, Method, header},
     routing::{delete, get, post},
 };
@@ -28,6 +28,32 @@ pub mod social;
 pub mod territory;
 pub mod world;
 pub mod world_state;
+pub mod world_ws;
+
+/// Writes that change what other players can see: after one succeeds, every connected client is told to look again.
+async fn announce_changes(
+    State(state): State<AppState>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let visible_write = request.method() != axum::http::Method::GET
+        && [
+            "/harvest",
+            "/buildings",
+            "/construction",
+            "/settlements",
+            "/armies",
+            "/territory",
+            "/economy",
+        ]
+        .iter()
+        .any(|p| request.uri().path().starts_with(&format!("/api/v1{p}")));
+    let response = next.run(request).await;
+    if visible_write && response.status().is_success() {
+        state.presence.mark_dirty();
+    }
+    response
+}
 
 pub fn router(state: AppState) -> Router {
     // `per_second(n)` in tower_governor means one request every n *seconds*; the setting is requests per second,
@@ -56,6 +82,10 @@ pub fn router(state: AppState) -> Router {
         .route("/health", get(health::health))
         .route("/health/ready", get(health::ready))
         .nest("/api/v1", api_routes())
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            announce_changes,
+        ))
         .layer(middleware)
         .layer(DefaultBodyLimit::max(256 * 1024))
         .with_state(state)
@@ -86,6 +116,7 @@ fn api_routes() -> Router<AppState> {
         .route("/economy/claims/collect", post(economy::collect_claims))
         .route("/harvest", post(economy::harvest))
         .route("/harvested", get(economy::depleted_props))
+        .route("/live/world", get(world_ws::world_socket))
         .route("/traffic", get(economy::traffic))
         .route("/buildings", get(economy::buildings).post(economy::build))
         .route("/buildings/{id}", delete(economy::demolish))

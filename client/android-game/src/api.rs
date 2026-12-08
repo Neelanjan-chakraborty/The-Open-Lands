@@ -8,6 +8,7 @@
 //! The server address is `TOL_API_URL` (read at run time on the desktop, baked in at build time for a phone).
 //! `http://` is for development on a LAN; a release build refuses a cleartext address (see build.rs).
 
+use crate::netlive::{self, LiveShared};
 use std::{
     collections::HashSet,
     io::Read,
@@ -32,9 +33,14 @@ use tol_protocol::{
 };
 
 /// How often the economy is re-read while nothing else happens.
+/// Everything is read again this often; between those, a light pulse (buildings and building sites in sight, trees
+/// that were cut) runs every [`PULSE`] and whenever the world connection (`netlive`) says something changed.
 const REFRESH: Duration = Duration::from_secs(4);
+const PULSE: Duration = Duration::from_millis(3000);
 
 pub enum Command {
+    /// The world connection saw a change: read what is around me again (not a full refresh).
+    Pulse,
     Build {
         kind: BuildingKind,
         q: i32,
@@ -180,6 +186,9 @@ pub struct ApiState {
     pub message: Option<String>,
     /// Bumped on every change, so the game thread copies only when something happened.
     pub revision: u64,
+    /// Bumped by every pulse: the game thread then copies only the live parts (vision, depleted props),
+    /// so the panels are not rebuilt every second.
+    pub live_seq: u64,
 }
 
 impl ApiState {
@@ -229,9 +238,33 @@ pub struct Session {
 pub struct Api {
     shared: Arc<Mutex<ApiState>>,
     tx: Mutex<mpsc::Sender<Command>>,
+    live: Arc<Mutex<LiveShared>>,
 }
 
 impl Api {
+    /// My builders, for the world connection to report (it sends only when they differ from the last report).
+    pub fn set_crew(&self, marks: Vec<tol_protocol::presence::CrewMarkDto>) {
+        if let Ok(mut s) = self.live.lock()
+            && s.out != marks
+        {
+            s.out = marks;
+            s.out_seq += 1;
+        }
+    }
+
+    /// The other players' builders, if there is a newer snapshot than `seen`.
+    pub fn crews_since(
+        &self,
+        seen: &mut u64,
+    ) -> Option<Vec<tol_protocol::presence::RemoteCrewDto>> {
+        let s = self.live.lock().ok()?;
+        if s.others_seq == *seen {
+            return None;
+        }
+        *seen = s.others_seq;
+        Some(s.others.clone())
+    }
+
     pub fn send(&self, command: Command) {
         if let Ok(tx) = self.tx.lock() {
             let _ = tx.send(command);
@@ -247,19 +280,23 @@ impl Plugin for ApiPlugin {
             status: "connecting".into(),
             ..ApiState::default()
         }));
+        let live = Arc::new(Mutex::new(LiveShared::default()));
         let (tx, rx) = mpsc::channel();
         if std::env::var_os("TOL_OFFLINE").is_none() {
             let worker_state = shared.clone();
+            let worker_live = live.clone();
             thread::Builder::new()
                 .name("tol-api".into())
-                .spawn(move || run(&base_url(), &worker_state, &rx))
+                .spawn(move || run(&base_url(), &worker_state, &worker_live, &rx))
                 .expect("spawn the API thread");
+            netlive::spawn(base_url(), live.clone(), tx.clone());
         } else if let Ok(mut s) = shared.lock() {
             s.status = "offline".into();
         }
         app.insert_resource(Api {
             shared,
             tx: Mutex::new(tx),
+            live,
         })
         .init_resource::<Session>()
         .add_systems(PreUpdate, sync_session);
@@ -272,6 +309,11 @@ fn sync_session(api: Res<Api>, mut session: ResMut<Session>) {
     };
     if shared.revision != session.state.revision {
         session.state = shared.clone();
+    } else if shared.live_seq != session.state.live_seq {
+        let state = &mut session.state;
+        state.vision.clone_from(&shared.vision);
+        state.depleted.clone_from(&shared.depleted);
+        state.live_seq = shared.live_seq;
     }
 }
 
@@ -571,11 +613,11 @@ fn refresh(http: &Http, shared: &Arc<Mutex<ApiState>>, full: bool) -> Result<(),
     let home = shared.lock().ok().and_then(|s| s.home);
     // Other players: what my sight reaches around the capital (a failure here never stops the game).
     let vision: Option<tol_protocol::VisionResponse> = home.and_then(|(q, r)| {
-        http.call("GET", &format!("/vision?q={q}&r={r}&radius=12"), None)
+        http.call("GET", &format!("/vision?q={q}&r={r}&radius=20"), None)
             .ok()
     });
     let depleted: Option<tol_protocol::harvest::DepletedPropsResponse> = home.and_then(|(q, r)| {
-        http.call("GET", &format!("/harvested?q={q}&r={r}&radius=16"), None)
+        http.call("GET", &format!("/harvested?q={q}&r={r}&radius=30"), None)
             .ok()
     });
     let traffic: Option<tol_protocol::harvest::TrafficResponse> = home.and_then(|(q, r)| {
@@ -596,6 +638,38 @@ fn refresh(http: &Http, shared: &Arc<Mutex<ApiState>>, full: bool) -> Result<(),
         s.status = "ready".into();
     });
     Ok(())
+}
+
+/// The light refresh between full ones: what is being built or has been built in my sight (without the tile
+/// list), and the trees and rocks that are gone. A failure here is ignored.
+fn pulse(http: &Http, shared: &Arc<Mutex<ApiState>>) {
+    let Some((q, r)) = shared.lock().ok().and_then(|s| s.home) else {
+        return;
+    };
+    let vision: Option<tol_protocol::VisionResponse> = http
+        .call(
+            "GET",
+            &format!("/vision?q={q}&r={r}&radius=20&tiles=false"),
+            None,
+        )
+        .ok();
+    let depleted: Option<tol_protocol::harvest::DepletedPropsResponse> = http
+        .call("GET", &format!("/harvested?q={q}&r={r}&radius=30"), None)
+        .ok();
+    if let Ok(mut s) = shared.lock() {
+        if let Some(mut v) = vision {
+            // the tile list only comes with the full refresh: keep the last one
+            if let Some(old) = s.vision.take() {
+                v.tiles = old.tiles;
+                v.intel = old.intel;
+            }
+            s.vision = Some(v);
+        }
+        if let Some(d) = depleted {
+            s.depleted = d.props;
+        }
+        s.live_seq += 1;
+    }
 }
 
 fn handle(http: &Http, shared: &Arc<Mutex<ApiState>>, command: Command) -> Result<(), Failure> {
@@ -648,6 +722,7 @@ fn handle(http: &Http, shared: &Arc<Mutex<ApiState>>, command: Command) -> Resul
                 });
             }
         }
+        Command::Pulse => {}
         Command::Toast { text } => set(shared, |s| s.message = Some(text)),
         Command::LinkGoogle { code } => {
             let body = serde_json::to_value(tol_protocol::profile::GoogleCodeRequest { code })
@@ -770,7 +845,7 @@ fn handle(http: &Http, shared: &Arc<Mutex<ApiState>>, command: Command) -> Resul
                 .map_err(Failure::net)?;
             let done: CollectResponse = http.call("POST", "/harvest", Some(body))?;
             let depleted: tol_protocol::harvest::DepletedPropsResponse =
-                http.call("GET", &format!("/harvested?q={q}&r={r}&radius=16"), None)?;
+                http.call("GET", &format!("/harvested?q={q}&r={r}&radius=30"), None)?;
             set(shared, |s| {
                 s.set_economy(done.economy);
                 s.depleted = depleted.props;
@@ -816,7 +891,12 @@ fn handle(http: &Http, shared: &Arc<Mutex<ApiState>>, command: Command) -> Resul
     Ok(())
 }
 
-fn run(base: &str, shared: &Arc<Mutex<ApiState>>, rx: &mpsc::Receiver<Command>) {
+fn run(
+    base: &str,
+    shared: &Arc<Mutex<ApiState>>,
+    live: &Arc<Mutex<LiveShared>>,
+    rx: &mpsc::Receiver<Command>,
+) {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(12)))
@@ -828,17 +908,30 @@ fn run(base: &str, shared: &Arc<Mutex<ApiState>>, rx: &mpsc::Receiver<Command>) 
         token: None,
     };
     let mut full = true;
+    let mut due = true;
+    let mut last_refresh = std::time::Instant::now();
     let mut failures = 0_u32;
     loop {
         let result = (|| {
             if http.token.is_none() {
                 sign_in(&mut http, shared)?;
                 full = true;
+                due = true;
             }
-            refresh(&http, shared, full)?;
-            full = false;
+            if due {
+                refresh(&http, shared, full)?;
+                full = false;
+                last_refresh = std::time::Instant::now();
+            } else {
+                pulse(&http, shared);
+            }
             Ok::<(), Failure>(())
         })();
+        if let Ok(mut l) = live.lock()
+            && l.token != http.token
+        {
+            l.token.clone_from(&http.token);
+        }
         if let Err(f) = result {
             if f.status == 401 {
                 http.token = None; // the token expired: sign in again
@@ -857,8 +950,12 @@ fn run(base: &str, shared: &Arc<Mutex<ApiState>>, rx: &mpsc::Receiver<Command>) 
         }
         failures = 0;
         // Wait for an order, or refresh again when the time is up.
-        match rx.recv_timeout(REFRESH) {
+        due = last_refresh.elapsed() >= REFRESH;
+        match rx.recv_timeout(PULSE) {
+            // the world connection says something changed: only the light read
+            Ok(Command::Pulse) => {}
             Ok(command) => {
+                due = true; // an order changes things: read everything again
                 if let Err(f) = handle(&http, shared, command) {
                     if f.status == RESTART {
                         // sign in again with the saved account (no token to forget)

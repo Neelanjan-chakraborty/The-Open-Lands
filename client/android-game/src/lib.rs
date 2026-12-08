@@ -12,6 +12,7 @@ mod menu;
 mod minimap;
 mod namescreen;
 mod native_input;
+mod netlive;
 mod roads;
 mod screens;
 mod settings;
@@ -575,6 +576,7 @@ fn session_buildings(session: &api::Session) -> Vec<live::LiveBuilding> {
     }
     // Buildings that allies share with me.
     if let Some(v) = &session.state.vision {
+        let now_ms = session.state.server_now().timestamp_millis();
         out.extend(v.buildings.iter().map(|b| live::LiveBuilding {
             id: format!("shared-{},{}", b.q, b.r),
             q: b.q,
@@ -582,7 +584,14 @@ fn session_buildings(session: &api::Session) -> Vec<live::LiveBuilding> {
             kind: b.kind,
             level: b.level,
             mine: false,
-            state: "built",
+            // somebody else's site: the foundation, then the rising frame, as for my own builds
+            state: match b.site {
+                Some((from, to)) if ((now_ms - from) as f64 / (to - from).max(1) as f64) < 0.4 => {
+                    "foundation"
+                }
+                Some(_) => "building",
+                None => "built",
+            },
         }));
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
@@ -622,6 +631,18 @@ fn sync_live_world(
             state: "built",
         });
     }
+    // Other players' town halls that I can see.
+    if let Some(v) = &session.state.vision {
+        buildings.extend(v.settlements.iter().map(|s| live::LiveBuilding {
+            id: format!("townhall-{},{}", s.q, s.r),
+            q: s.q,
+            r: s.r,
+            kind: TOWNHALL_KIND,
+            level: s.level,
+            mine: false,
+            state: "built",
+        }));
+    }
     if last.0 == buildings && last.1 == armies {
         return;
     }
@@ -635,8 +656,8 @@ fn sync_live_world(
         if building.kind == TOWNHALL_KIND {
             blockers.live.push((at, art::TOWNHALL_RADIUS));
             world::clear_props(&mut commands, &props, at, art::TOWNHALL_RADIUS);
-            if let Some(entity) = art::spawn_townhall(&mut commands, &art, art::team_colour(1), at)
-            {
+            let team = art::team_colour(if building.mine { 1 } else { 0 });
+            if let Some(entity) = art::spawn_townhall(&mut commands, &art, team, at) {
                 // it selects like any one-tile building (the outline follows the selected tile)
                 commands.entity(entity).insert((
                     LiveEntity,
@@ -679,7 +700,14 @@ fn sync_live_world(
             }
             None => "front".to_string(),
         };
-        if let Some(entity) = art::spawn_unit(&mut commands, &art, army.unit, "walk", &facing, pos)
+        // other players' troops are tinted red, like their land
+        let tint = if army.mine {
+            Color::WHITE
+        } else {
+            Color::srgb(1.0, 0.52, 0.5)
+        };
+        if let Some(entity) =
+            art::spawn_unit_tinted(&mut commands, &art, army.unit, "walk", &facing, pos, tint)
         {
             let mut e = commands.entity(entity);
             e.insert((LiveEntity, armies::ArmyTag(army.id.clone())));
