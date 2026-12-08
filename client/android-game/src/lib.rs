@@ -6,6 +6,7 @@ mod art;
 mod bake;
 mod camera;
 mod cards;
+mod dm;
 mod fog;
 mod google;
 mod hud;
@@ -21,8 +22,11 @@ mod settings;
 mod share;
 mod shop;
 mod sidebar;
+mod tags;
 mod textinput;
 mod theme;
+mod theme_art;
+mod townhall;
 mod tutorial;
 mod ui;
 mod workers;
@@ -85,9 +89,11 @@ pub fn main() {
             share::SharePlugin,
             google::GooglePlugin,
             fog::FogPlugin,
+            townhall::TownPlugin,
+            tags::TagsPlugin,
         ))
         .add_systems(PreStartup, theme::load)
-        .add_systems(Update, theme::restyle)
+        .add_systems(Update, (theme::restyle, theme::animate_shine))
         .add_systems(Startup, setup)
         .add_systems(
             Update,

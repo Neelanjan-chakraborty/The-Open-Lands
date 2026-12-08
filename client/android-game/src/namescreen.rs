@@ -107,7 +107,7 @@ fn build(
                     action: Action::Noop,
                     enabled: true,
                 },
-                theme::panel(),
+                theme::card(),
                 Node {
                     width: Val::Px(360.0),
                     max_width: Val::Percent(92.0),

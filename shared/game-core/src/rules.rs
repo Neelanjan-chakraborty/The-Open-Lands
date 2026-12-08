@@ -33,6 +33,12 @@ pub fn claim_cost(distance_from_supply: i32) -> i64 {
     BASE_CLAIM_COST + i64::from(distance_from_supply.max(0)) * CLAIM_COST_PER_DISTANCE
 }
 
+/// The pact the town-hall card offers: what each side puts in escrow (returned in full at a clean end) and how
+/// long it lasts.
+pub const ALLY_DEFAULT_WOOD: i64 = 20;
+pub const ALLY_DEFAULT_GOLD: i64 = 20;
+pub const ALLY_DEFAULT_TERM_HOURS: i64 = 72;
+
 /// Buying a hive (a tile and its six neighbours) in one go costs this much less than buying them one by one.
 pub const HIVE_DISCOUNT_PERCENT: i64 = 30;
 

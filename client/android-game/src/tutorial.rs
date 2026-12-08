@@ -245,7 +245,7 @@ fn build_card(
         .with_children(|row| {
             row.spawn((
                 HudRect,
-                theme::panel(),
+                theme::card(),
                 Node {
                     width: Val::Px(380.0),
                     max_width: Val::Percent(70.0),

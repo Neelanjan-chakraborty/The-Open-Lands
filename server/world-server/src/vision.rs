@@ -200,9 +200,10 @@ impl WorldService {
         }
         let ids: Vec<Uuid> = ids.into_iter().collect();
         let now = self.now();
-        let rows: Vec<(Uuid, String, String, i16, i32, Option<String>, bool, bool)> =
+        type TagRow = (Uuid, String, String, i16, i32, Option<String>, bool, bool);
+        let rows: Vec<TagRow> =
             sqlx::query_as(
-                "SELECT p.id, p.display_name, p.title, p.avatar, COALESCE(s.level, 1), k.name, \
+                "SELECT p.id, p.display_name, COALESCE(p.title, ''), p.avatar, COALESCE(s.level, 1), k.name, \
                     EXISTS (SELECT 1 FROM alliances al WHERE al.status = 'active' \
                               AND al.formed_at <= $3 AND $3 < al.ends_at \
                               AND ((al.a_player_id = p.id AND al.b_player_id = $2) \

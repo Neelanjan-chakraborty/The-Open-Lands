@@ -84,6 +84,13 @@ pub struct Menu {
 #[derive(Component)]
 struct MenuRoot;
 
+impl Menu {
+    /// Show another player's profile (the caller asks the API for it).
+    pub fn view(&mut self, id: Uuid) {
+        self.viewing = Some(id);
+    }
+}
+
 pub struct MenuPlugin;
 
 impl Plugin for MenuPlugin {
@@ -304,7 +311,7 @@ fn stat_grid(p: &mut ChildSpawnerCommands, s: &tol_protocol::profile::ProfileSta
     });
 }
 
-fn avatar_icon(icons: &Icons, avatar: i16, px: f32) -> impl Bundle {
+pub(crate) fn avatar_icon(icons: &Icons, avatar: i16, px: f32) -> impl Bundle {
     let (sheet, name) = AVATARS[usize::try_from(avatar).unwrap_or(0) % AVATARS.len()];
     icons.node_sized(sheet, name, px)
 }

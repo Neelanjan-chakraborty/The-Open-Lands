@@ -136,6 +136,10 @@ pub(crate) enum Action {
     ToggleMap,
     /// Fly the camera back to the capital.
     MapHome,
+    /// A tap in the direct-message view.
+    Dm(crate::dm::DmClick),
+    /// A tap on a rival's town-hall card.
+    Town(crate::townhall::TownClick),
     /// Tap outside a card (or Back): put away whatever card is open.
     DismissCard,
     /// Open or close a drawer of the left sidebar.
@@ -247,6 +251,7 @@ struct Modes<'w> {
     pan: ResMut<'w, crate::workers::PanTo>,
     menu: ResMut<'w, BuildMenu>,
     sel_prop: ResMut<'w, SelectedProp>,
+    town: ResMut<'w, crate::townhall::TownCard>,
 }
 
 impl Modes<'_> {
@@ -258,6 +263,7 @@ impl Modes<'_> {
         self.menu_ui.tab = None;
         self.menu_ui.click = None;
         self.sel_prop.0 = None;
+        self.town.who = None;
         self.crew.select(None);
     }
 }
@@ -416,6 +422,8 @@ fn pointer(
                         (Action::NameSuggest(i), _) => {
                             modes.name.click = Some(crate::namescreen::Click::Suggest(i));
                         }
+                        (Action::Dm(click), _) => modes.sidebar.dm_click = Some(click),
+                        (Action::Town(click), _) => modes.town.click = Some(click),
                         (Action::DismissCard, _) => {
                             modes.close_cards();
                             selected.0 = None;
@@ -597,6 +605,22 @@ fn pointer(
             }
             let tile = hex::pixel_to_hex(point.x, point.y / GROUND_Y, HEX_SIZE);
             let tapped = worldgen::generate_tile(&world.config, tile).map(|_| (tile.q, tile.r));
+            // A tap on another player's town hall opens the card about them.
+            if modes.placing.0.is_none()
+                && modes.marching.0.is_none()
+                && modes.moving.0.is_none()
+                && modes.crew.selected.is_none()
+                && let Some(hall) = modes.session.state.vision.as_ref().and_then(|v| {
+                    v.settlements
+                        .iter()
+                        .find(|s| hex::distance(AxialCoord::new(s.q, s.r), tile) <= 1)
+                })
+            {
+                let (who, at) = (hall.owner_player_id, (hall.q, hall.r));
+                modes.town.open(who, at);
+                selected.0 = None;
+                return;
+            }
             // Placing: tapping the chosen tile again puts the building down (same as "Place here").
             if let (Some(kind), Some(at)) = (modes.placing.0, tapped)
                 && modes.settings.tap_again_to_place
@@ -958,10 +982,11 @@ fn exclusive_cards(
     mut sidebar: ResMut<crate::sidebar::Sidebar>,
     mut map: ResMut<crate::minimap::MapOpen>,
     mut menu: ResMut<crate::menu::Menu>,
+    mut town: ResMut<crate::townhall::TownCard>,
     placing: Res<Placing>,
     marching: Res<Marching>,
     moving: Res<Moving>,
-    mut was: Local<[bool; 5]>,
+    mut was: Local<[bool; 6]>,
 ) {
     // menu, drawer, map, build shop, tile or building view
     let tile_card =
@@ -972,14 +997,15 @@ fn exclusive_cards(
         map.0,
         build.0,
         tile_card,
+        town.who.is_some(),
     ];
-    let mut close = [false; 5];
+    let mut close = [false; 6];
     if keys.just_pressed(KeyCode::Escape) || keys.just_pressed(KeyCode::BrowserBack) {
         close = now;
     } else if now.iter().filter(|o| **o).count() > 1 {
         // the one that just opened stays
-        let keep = (0..5).find(|i| now[*i] && !was[*i]).unwrap_or(0);
-        for i in 0..5 {
+        let keep = (0..6).find(|i| now[*i] && !was[*i]).unwrap_or(0);
+        for i in 0..6 {
             close[i] = now[i] && i != keep;
         }
     }
@@ -1000,7 +1026,10 @@ fn exclusive_cards(
         selected.0 = None;
         sel_prop.0 = None;
     }
-    for i in 0..5 {
+    if close[5] {
+        town.who = None;
+    }
+    for i in 0..6 {
         was[i] = now[i] && !close[i];
     }
 }

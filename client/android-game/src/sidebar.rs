@@ -19,8 +19,8 @@ use crate::{
 };
 
 const RAIL_W: f32 = 56.0;
-const GOLD: Color = Color::srgb(0.93, 0.74, 0.30);
-const CARD: Color = Color::srgba(1.0, 1.0, 1.0, 0.06);
+pub(crate) const GOLD: Color = Color::srgb(0.93, 0.74, 0.30);
+pub(crate) const CARD: Color = Color::srgba(1.0, 1.0, 1.0, 0.06);
 const MINE: Color = Color::srgba(0.93, 0.74, 0.30, 0.20);
 const MAX_NOTICES: usize = 30;
 
@@ -45,6 +45,7 @@ pub enum ChatTab {
     #[default]
     Global,
     Team,
+    Direct,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -87,6 +88,10 @@ pub struct Sidebar {
     pub open: Option<Tab>,
     pub chat: ChatTab,
     pub board: BoardTab,
+    /// The direct-message conversation that is open, a tap waiting to be handled, and the text field of its draft.
+    pub dm: Option<uuid::Uuid>,
+    pub dm_click: Option<crate::dm::DmClick>,
+    pub dm_field: Option<Entity>,
 }
 
 /// What happened to me lately, collected on this device from the session's changes.
@@ -125,12 +130,22 @@ impl Plugin for SidebarPlugin {
             open,
             chat: if team { ChatTab::Team } else { ChatTab::Global },
             board: BoardTab::Territory,
+            dm: None,
+            dm_click: None,
+            dm_field: None,
         })
         .init_resource::<Notices>()
         .add_systems(Startup, spawn_rail.after(crate::hud::load_icons))
         .add_systems(
             Update,
-            (collect_notices, mark_seen, update_badge, rebuild_drawer).chain(),
+            (
+                crate::dm::act,
+                collect_notices,
+                mark_seen,
+                update_badge,
+                rebuild_drawer,
+            )
+                .chain(),
         );
     }
 }
@@ -331,7 +346,7 @@ fn update_badge(
     }
 }
 
-fn time_ago(now: DateTime<Utc>, at: DateTime<Utc>) -> String {
+pub(crate) fn time_ago(now: DateTime<Utc>, at: DateTime<Utc>) -> String {
     let secs = (now - at).num_seconds().max(0);
     match secs {
         0..=59 => "now".to_owned(),
@@ -406,6 +421,8 @@ fn chat_view(
     session: &Session,
     icons: &Icons,
     now: DateTime<Utc>,
+    draft: &str,
+    dm_field: &mut Option<Entity>,
 ) {
     let s = &session.state;
     header(p, icons, "ui", "chat", "Chat");
@@ -426,10 +443,26 @@ fn chat_view(
             "Team",
             side.chat == ChatTab::Team,
         );
+        let unread: i64 = s.social.dm_threads.iter().map(|t| t.unread).sum();
+        pill(
+            row,
+            Action::ChatTab(ChatTab::Direct),
+            &if unread > 0 {
+                format!("Direct ({unread})")
+            } else {
+                "Direct".to_owned()
+            },
+            side.chat == ChatTab::Direct,
+        );
     });
+    if side.chat == ChatTab::Direct {
+        *dm_field = crate::dm::view(p, side, session, draft, now);
+        return;
+    }
     let messages = match side.chat {
         ChatTab::Global => Some(&s.social.chat),
         ChatTab::Team => s.social.team_chat.as_ref(),
+        ChatTab::Direct => return,
     };
     let Some(messages) = messages else {
         p.spawn((
@@ -820,21 +853,32 @@ fn entry_row(list: &mut ChildSpawnerCommands, e: &LeaderboardEntryDto, own: bool
 /// What the drawer was last built for: tab, chat tab, board tab, data revision, notice count, feed length.
 type DrawerKey = (Option<u8>, u8, u8, u64, usize, usize);
 
+#[allow(clippy::too_many_arguments)]
 fn rebuild_drawer(
     mut commands: Commands,
-    side: Res<Sidebar>,
+    mut side: ResMut<Sidebar>,
     session: Res<Session>,
     notices: Res<Notices>,
     icons: Res<Icons>,
     drawer: Query<Entity, With<DrawerRoot>>,
+    fields: Query<&crate::textinput::TextField>,
     mut last: Local<Option<DrawerKey>>,
 ) {
     let tab_code = side.open.map(|t| t as u8);
+    // while a message is being written the card is not rebuilt for every data change (the draft would flicker):
+    // only when the conversation itself changed
+    let writing = side.open == Some(Tab::Chat) && side.chat == ChatTab::Direct && side.dm.is_some();
+    let data = if writing {
+        (session.state.social.dm_messages.len() as u64) * 31
+            + session.state.social.dm_threads.len() as u64
+    } else {
+        session.state.revision
+    };
     let key = (
         tab_code,
         side.chat as u8,
         side.board as u8,
-        session.state.revision,
+        data ^ side.dm.map_or(0, |d| d.as_u128() as u64),
         notices.total,
         session.state.social.feed.len(),
     );
@@ -842,17 +886,25 @@ fn rebuild_drawer(
         return;
     }
     *last = Some(key);
+    let draft = side
+        .dm_field
+        .and_then(|e| fields.get(e).ok())
+        .map(|f| f.value.clone())
+        .unwrap_or_default();
     for e in &drawer {
         commands.entity(e).despawn();
     }
+    side.dm_field = None;
     let Some(tab) = side.open else {
         return;
     };
     let now = session.state.server_now();
+    let mut dm_field = None;
     let card = crate::cards::spawn_card(&mut commands, DrawerRoot, Action::DismissCard, 520.0);
     commands.entity(card).with_children(|p| match tab {
-        Tab::Chat => chat_view(p, &side, &session, &icons, now),
+        Tab::Chat => chat_view(p, &side, &session, &icons, now, &draft, &mut dm_field),
         Tab::Feed => feed_view(p, &session, &notices, &icons, now),
         Tab::Stats => stats_view(p, &side, &session, &icons),
     });
+    side.dm_field = dm_field;
 }

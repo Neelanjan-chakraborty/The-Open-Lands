@@ -220,6 +220,7 @@ Audit events: `refuge.granted`, chronicle entries `alliance_formed`, `alliance_e
 | Table / column | Notes |
 | --- | --- |
 | `world_tiles.tile_class` | `frontier` or `homeland`. A trigger (`protect_homeland`) rejects any change of `owner_player_id` or of the class on a homeland tile |
+| `dm_threads` | `(player_low, player_high)` primary key (low < high); `requested_by`, `status` (`pending`/`accepted`/`blocked`), `blocked_by`, each side's read position. The messages are `chat_messages` rows on channel `dm:<low>:<high>` |
 | `provinces` | `(world_id, center_q, center_r)` unique; created lazily. Province membership of a tile is computed (`tol-core::province`), never stored; a province is the tiles within hex distance 3 of its centre |
 | `province_state` | status, `controller_player_id`, `kingdom_id`, `governor_player_id`, `previous_controller_player_id`, `restitution_player_id/until`, `version` |
 | `province_intel` | `(player_id, province_id)` → `scouted_at`, snapshot |

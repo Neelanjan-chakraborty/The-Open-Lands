@@ -117,6 +117,32 @@ pub enum Command {
     AcceptOffer {
         id: uuid::Uuid,
     },
+    /// Open (or close, with `None`) a direct-message conversation: its messages are read from then on.
+    DmWith(Option<uuid::Uuid>),
+    /// Send a direct message.
+    DmSay {
+        to: uuid::Uuid,
+        body: String,
+    },
+    DmAccept(uuid::Uuid),
+    DmBlock(uuid::Uuid),
+    DmUnblock(uuid::Uuid),
+    /// Offer a pact (the default terms) to a player.
+    Ally {
+        target: uuid::Uuid,
+    },
+    /// End one of my pacts.
+    BreakAlliance {
+        id: uuid::Uuid,
+    },
+    /// Declare war on `target` (unless `declare` is false: already at war) and march an army to their town hall.
+    Attack {
+        target: uuid::Uuid,
+        declare: bool,
+        army: ArmyId,
+        q: i32,
+        r: i32,
+    },
     /// Cut, mine or forage a prop on my land.
     Harvest {
         q: i32,
@@ -146,6 +172,13 @@ pub struct Social {
     /// The latest world chronicle entries, newest first.
     pub feed: Vec<tol_protocol::world_state::ChronicleEntryDto>,
     pub offers: Vec<tol_protocol::AllianceProposalDto>,
+    /// My pacts (to tell who is an ally, and to break one).
+    pub alliances: Vec<tol_protocol::AllianceDto>,
+    /// My direct-message conversations, newest first.
+    pub dm_threads: Vec<tol_protocol::social::DmThreadDto>,
+    /// The conversation that is open, and its messages (oldest first).
+    pub dm_with: Option<uuid::Uuid>,
+    pub dm_messages: Vec<tol_protocol::ChatMessageDto>,
 }
 
 #[derive(Default, Clone)]
@@ -542,6 +575,16 @@ fn read_social(http: &Http, previous: &Social) -> Social {
         .ok();
     let alliances: Option<tol_protocol::AlliancesResponse> =
         http.call("GET", "/alliances", None).ok();
+    let dm_threads: Option<tol_protocol::social::DmThreadsResponse> =
+        http.call("GET", "/dm", None).ok();
+    let dm_messages: Option<tol_protocol::MessagesResponse> = previous.dm_with.and_then(|with| {
+        http.call(
+            "GET",
+            &format!("/chat/messages?channel=direct&player_id={with}&limit=40"),
+            None,
+        )
+        .ok()
+    });
     let (boards, feed) = if slow {
         let boards = ["territory", "economy", "combat"]
             .iter()
@@ -565,7 +608,14 @@ fn read_social(http: &Http, previous: &Social) -> Social {
         team_chat: team.map(|c| c.messages),
         boards,
         feed,
-        offers: alliances.map(|a| a.proposals).unwrap_or_default(),
+        offers: alliances
+            .as_ref()
+            .map(|a| a.proposals.clone())
+            .unwrap_or_default(),
+        alliances: alliances.map(|a| a.alliances).unwrap_or_default(),
+        dm_threads: dm_threads.map(|d| d.threads).unwrap_or_default(),
+        dm_with: previous.dm_with,
+        dm_messages: dm_messages.map(|m| m.messages).unwrap_or_default(),
     }
 }
 
@@ -854,6 +904,88 @@ fn handle(http: &Http, shared: &Arc<Mutex<ApiState>>, command: Command) -> Resul
             let _: Value = http.call("POST", "/chat/messages", Some(body))?;
             let social = read_social(http, &previous_social(shared));
             set(shared, |s| s.social = social);
+        }
+        Command::DmWith(with) => {
+            set(shared, |s| {
+                s.social.dm_with = with;
+                s.social.dm_messages.clear();
+            });
+            let social = read_social(http, &previous_social(shared));
+            set(shared, |s| s.social = social);
+        }
+        Command::DmSay { to, body } => {
+            let body = serde_json::to_value(tol_protocol::PostMessageRequest {
+                channel: tol_protocol::ChatChannelDto::Direct {
+                    player_id: tol_model::PlayerId::from_uuid(to),
+                },
+                body,
+            })
+            .map_err(Failure::net)?;
+            let _: Value = http.call("POST", "/chat/messages", Some(body))?;
+            let social = read_social(http, &previous_social(shared));
+            set(shared, |s| s.social = social);
+        }
+        Command::DmAccept(who) | Command::DmBlock(who) | Command::DmUnblock(who) => {
+            let (verb, note) = match command {
+                Command::DmAccept(_) => ("accept", "Conversation opened"),
+                Command::DmBlock(_) => ("block", "Blocked"),
+                _ => ("unblock", "Unblocked"),
+            };
+            let _: Value = http.call("POST", &format!("/dm/{who}/{verb}"), None)?;
+            let social = read_social(http, &previous_social(shared));
+            set(shared, |s| {
+                s.social = social;
+                s.message = Some(note.into());
+            });
+        }
+        Command::Ally { target } => {
+            let body = serde_json::to_value(tol_protocol::ProposeAllianceRequest {
+                target_player_id: tol_model::PlayerId::from_uuid(target),
+                tribute: tol_protocol::economy::ResourceAmountsDto {
+                    food: 0,
+                    wood: tol_core::rules::ALLY_DEFAULT_WOOD,
+                    stone: 0,
+                    gold: tol_core::rules::ALLY_DEFAULT_GOLD,
+                },
+                term_hours: tol_core::rules::ALLY_DEFAULT_TERM_HOURS,
+            })
+            .map_err(Failure::net)?;
+            let _: Value = http.call("POST", "/alliances/proposals", Some(body))?;
+            let social = read_social(http, &previous_social(shared));
+            set(shared, |s| {
+                s.social = social;
+                s.message = Some("Alliance offer sent".into());
+            });
+        }
+        Command::BreakAlliance { id } => {
+            let _: Value = http.call("POST", &format!("/alliances/{id}/break"), None)?;
+            let social = read_social(http, &previous_social(shared));
+            set(shared, |s| {
+                s.social = social;
+                s.message = Some("Alliance ended".into());
+            });
+        }
+        Command::Attack {
+            target,
+            declare,
+            army,
+            q,
+            r,
+        } => {
+            if declare {
+                let body = serde_json::to_value(tol_protocol::world_state::DeclareWarRequest {
+                    target_player_id: tol_model::PlayerId::from_uuid(target),
+                })
+                .map_err(Failure::net)?;
+                let _: Value = http.call("POST", "/wars", Some(body))?;
+            }
+            let body = serde_json::to_value(MoveArmyRequest { q, r }).map_err(Failure::net)?;
+            let done: MoveDone = http.call("POST", &format!("/armies/{army}/move"), Some(body))?;
+            let armies: ArmiesResponse = http.call("GET", "/armies", None)?;
+            set(shared, |s| {
+                s.armies = armies.armies;
+                s.message = Some(format!("{} marches on ({q}, {r})", done.army.name));
+            });
         }
         Command::AcceptOffer { id } => {
             let _: Value = http.call("POST", &format!("/alliances/proposals/{id}/accept"), None)?;

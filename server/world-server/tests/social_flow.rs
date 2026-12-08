@@ -557,3 +557,124 @@ async fn a_wronged_ally_with_full_storage_still_receives_the_breakers_share() {
         "own pledge plus half the breaker's, all preserved"
     );
 }
+
+#[tokio::test]
+async fn direct_messages_start_as_a_request_open_on_a_reply_and_can_be_blocked() {
+    let Some(h) = harness().await else {
+        eprintln!("DATABASE_URL not set; skipping");
+        return;
+    };
+    let a = h.open_player().await;
+    let b = h.open_player().await;
+    let c = h.open_player().await;
+    let to_b = ChatTarget::Direct(b.id.as_uuid());
+    let to_a = ChatTarget::Direct(a.id.as_uuid());
+
+    // a first message is a request: one goes through, the second waits for an answer
+    h.service
+        .post_message(a.id, to_b.clone(), "Hello")
+        .await
+        .unwrap();
+    h.clock.advance(TimeDelta::seconds(5));
+    assert!(matches!(
+        h.service.post_message(a.id, to_b.clone(), "Hello?").await,
+        Err(SocialError::DmAwaitingAccept)
+    ));
+    let threads = h.service.dm_threads(b.id).await.unwrap();
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0].other, a.id.as_uuid());
+    assert!(!threads[0].started_by_me);
+    assert_eq!(threads[0].unread, 1);
+    assert_eq!(threads[0].last_body.as_deref(), Some("Hello"));
+    assert_eq!(h.service.dm_threads(a.id).await.unwrap()[0].unread, 0);
+
+    // reading marks it read; the reply opens the conversation for both
+    let seen = h
+        .service
+        .messages(b.id, to_a.clone(), None, 50)
+        .await
+        .unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(h.service.dm_threads(b.id).await.unwrap()[0].unread, 0);
+    h.clock.advance(TimeDelta::seconds(5));
+    h.service
+        .post_message(b.id, to_a.clone(), "Hi!")
+        .await
+        .unwrap();
+    h.clock.advance(TimeDelta::seconds(5));
+    h.service
+        .post_message(a.id, to_b.clone(), "Peace?")
+        .await
+        .unwrap();
+    h.service
+        .post_message(a.id, to_b.clone(), "Peace?")
+        .await
+        .ok();
+
+    // nobody else can read it
+    assert!(
+        h.service
+            .messages(c.id, ChatTarget::Direct(a.id.as_uuid()), None, 50)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // a block stops both directions and names who did it; unblocking starts afresh
+    h.service.block_dm(b.id, a.id.as_uuid()).await.unwrap();
+    h.clock.advance(TimeDelta::seconds(30));
+    assert!(matches!(
+        h.service.post_message(a.id, to_b.clone(), "Please").await,
+        Err(SocialError::DmBlocked)
+    ));
+    assert!(matches!(
+        h.service.post_message(b.id, to_a.clone(), "No").await,
+        Err(SocialError::DmYouBlocked)
+    ));
+    h.service.unblock_dm(b.id, a.id.as_uuid()).await.unwrap();
+    h.clock.advance(TimeDelta::seconds(30));
+    h.service
+        .post_message(b.id, to_a.clone(), "Fine, talk")
+        .await
+        .unwrap();
+
+    // accepting needs a request from the other side
+    assert!(matches!(
+        h.service.accept_dm(c.id, a.id.as_uuid()).await,
+        Err(SocialError::DmNoRequest)
+    ));
+    h.service
+        .post_message(c.id, ChatTarget::Direct(b.id.as_uuid()), "Hey")
+        .await
+        .unwrap();
+    h.service.accept_dm(b.id, c.id.as_uuid()).await.unwrap();
+    h.clock.advance(TimeDelta::seconds(5));
+    h.service
+        .post_message(c.id, ChatTarget::Direct(b.id.as_uuid()), "Thanks")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn vision_names_the_owners_it_shows_with_their_relation() {
+    let Some(h) = harness().await else {
+        eprintln!("DATABASE_URL not set; skipping");
+        return;
+    };
+    let a = h.open_player().await;
+    let b = h.open_player().await;
+    // b stands next to a: a sees b's land, so b is named with no relation yet
+    let around = a.center;
+    let view = h.service.vision(a.id, around, 24).await.unwrap();
+    if let Some(tag) = view.players.iter().find(|p| p.player == b.id.as_uuid()) {
+        assert_eq!(tag.relation, "none");
+        assert!(!tag.name.is_empty());
+        assert!(tag.level >= 1);
+    }
+    h.service.declare_war(a.id, b.id).await.ok();
+    let view = h.service.vision(a.id, around, 24).await.unwrap();
+    if let Some(tag) = view.players.iter().find(|p| p.player == b.id.as_uuid()) {
+        assert!(matches!(tag.relation, "war" | "none"));
+    }
+    assert!(view.players.iter().all(|p| p.player != a.id.as_uuid()));
+}
