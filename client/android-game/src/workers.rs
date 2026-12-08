@@ -3,7 +3,7 @@
 //! The server only counts builders (`EconomyConfig::builders`); which one does what is shown here. A builder lives
 //! in the town hall until you send it out (tap its tile, or the builders chip in the top bar). Then it can be told
 //! to walk somewhere, to gather a tree, rock, ore or bush (it chops, mines or forages, carries the load back to the
-//! town hall and keeps going with the next one nearby), or it is sent to a building site by itself when something
+//! town hall), or it is sent to a building site by itself when something
 //! is under construction. The server decides what a delivery is worth: the harvest order goes out when the load
 //! reaches the town hall.
 
@@ -299,9 +299,6 @@ impl Crew {
                 then: Then::Gather(prop),
             },
         );
-        if let Some(m) = self.member_mut(id) {
-            m.auto = prop.resource();
-        }
     }
 
     pub fn assign_build(&mut self, id: u32, item: Uuid, site: Vec2) {

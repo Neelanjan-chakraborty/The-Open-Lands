@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">The Open Lands</string>
+    <!-- Play Games Services: the Google Cloud project number of the game -->
+    <string name="game_services_project_id">304024244510</string>
 </resources>

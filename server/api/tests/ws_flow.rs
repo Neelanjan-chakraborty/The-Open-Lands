@@ -406,9 +406,16 @@ async fn real_clients_play_a_live_battle_over_websockets() {
 
     // 8. After the fight, orders are refused rather than applied.
     send(&mut a, hold).await;
-    assert!(
-        matches!(next(&mut a).await, LiveServerMessage::Error { message } if message.contains("not in a battle"))
-    );
+    // a last snapshot or the end of the battle may still be in flight: the refusal comes after them
+    let mut refused = false;
+    for _ in 0..8 {
+        if matches!(next(&mut a).await, LiveServerMessage::Error { message } if message.contains("not in a battle"))
+        {
+            refused = true;
+            break;
+        }
+    }
+    assert!(refused, "orders after the fight are refused");
 }
 
 /// Many simultaneous sockets, a reconnect storm, and delivery latency.

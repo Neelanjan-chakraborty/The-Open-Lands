@@ -641,8 +641,9 @@ All need the bearer token except `/auth/config` and `/auth/google/login`.
   waits in your claims) → `{ reward, tier, title }`; `409 NOTHING_TO_CLAIM` when there is nothing.
 - `DELETE /player` → `204`: the login stops working, the name is freed and the profile wiped; land and history stay
   under "Former player". (Tokens already issued live until they expire.)
-- `GET /auth/config` → `{ google }`. `POST /profile/google` `{ code }` links the signed-in account to a Google Play
-  Games account (`409` if that Google account belongs to another player); `POST /auth/google/login` `{ code }` → the
-  usual `AuthResponse` for the linked player (`404` if none). `GOOGLE_AUTH_MODE` is `off` (default), `dev` (a code
+- `GET /auth/config` → `{ google, google_client_id }` (the web client id the device asks Google for a server auth code with; `dev` on a dev server). `POST /profile/google` `{ code }` links the signed-in account to a Google Play
+  Games account (`409` if that Google account belongs to another player); `POST /auth/google/login` `{ code }` → `{ auth: AuthResponse, username, password }` for the linked player
+  (`404` if none): the account gets a *new password* on every Google sign-in, returned only to that device, so a device
+  without a password can renew its session; any older device is signed out when its token expires. `GOOGLE_AUTH_MODE` is `off` (default), `dev` (a code
   `dev:<subject>` is accepted as that subject) or `live` (`GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`: the Play Games
   server auth code is exchanged at Google; needs a configured Play Console project and is not covered by tests).

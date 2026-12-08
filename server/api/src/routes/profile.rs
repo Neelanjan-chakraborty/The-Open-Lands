@@ -12,14 +12,14 @@ use tol_protocol::{
     economy::ResourceAmountsDto,
     profile::{
         AchievementDto, AchievementsResponse, AuthConfigResponse, ClaimResponse, GoogleCodeRequest,
-        NameCheckResponse, ProfileResponse, ProfileStats, PublicProfile, SetNameRequest, TierDto,
-        TutorialRequest, UpdateProfileRequest,
+        GoogleLoginResponse, NameCheckResponse, ProfileResponse, ProfileStats, PublicProfile,
+        SetNameRequest, TierDto, TutorialRequest, UpdateProfileRequest,
     },
 };
 use uuid::Uuid;
 
 use crate::{
-    auth::{AuthUser, jwt},
+    auth::{AuthUser, jwt, password},
     error::{AppError, is_unique_violation},
     routes::auth::load_profile,
     state::AppState,
@@ -206,6 +206,7 @@ pub async fn delete_account(
 pub async fn auth_config(State(state): State<AppState>) -> Json<AuthConfigResponse> {
     Json(AuthConfigResponse {
         google: state.config.google.enabled(),
+        google_client_id: state.config.google.client_id(),
     })
 }
 
@@ -236,14 +237,15 @@ pub async fn google_link(
     my_profile(State(state), user).await
 }
 
-/// Sign in with a linked Google Play Games account (a new device, or after reinstalling).
+/// Sign in with a linked Google Play Games account (a new device, or after reinstalling). The account gets a new
+/// password, which goes to this device only: that is how a device that has no password renews its session.
 pub async fn google_login(
     State(state): State<AppState>,
     Json(request): Json<GoogleCodeRequest>,
-) -> Result<Json<AuthResponse>, AppError> {
+) -> Result<Json<GoogleLoginResponse>, AppError> {
     let subject = state.config.google.subject(&request.code).await?;
-    let found: Option<(Uuid, Uuid)> = sqlx::query_as(
-        "SELECT l.user_id, p.id FROM account_links l \
+    let found: Option<(Uuid, Uuid, String)> = sqlx::query_as(
+        "SELECT l.user_id, p.id, u.username FROM account_links l \
          JOIN players p ON p.user_id = l.user_id \
          JOIN users u ON u.id = l.user_id \
          WHERE l.provider = 'google' AND l.subject = $1 AND u.deleted_at IS NULL",
@@ -252,9 +254,22 @@ pub async fn google_login(
     .fetch_optional(&state.pool)
     .await
     .map_err(AppError::internal)?;
-    let (user_id, player_id) = found.ok_or_else(|| {
+    let (user_id, player_id, username) = found.ok_or_else(|| {
         AppError::NotFound("no player is linked to that Google account".to_owned())
     })?;
+    let new_password = format!("g-{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let hashed = {
+        let p = new_password.clone();
+        tokio::task::spawn_blocking(move || password::hash_password(&p))
+            .await
+            .map_err(AppError::internal)??
+    };
+    sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
+        .bind(user_id)
+        .bind(hashed)
+        .execute(&state.pool)
+        .await
+        .map_err(AppError::internal)?;
     sqlx::query("UPDATE players SET last_active_at = now() WHERE id = $1")
         .bind(player_id)
         .execute(&state.pool)
@@ -268,9 +283,13 @@ pub async fn google_login(
         state.config.jwt_ttl,
     )
     .map_err(AppError::internal)?;
-    Ok(Json(AuthResponse {
-        token,
-        expires_at,
-        player,
+    Ok(Json(GoogleLoginResponse {
+        auth: AuthResponse {
+            token,
+            expires_at,
+            player,
+        },
+        username,
+        password: new_password,
     }))
 }

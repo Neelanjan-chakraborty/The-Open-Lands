@@ -120,4 +120,16 @@ pub struct GoogleCodeRequest {
 pub struct AuthConfigResponse {
     /// Google sign-in is set up on this server.
     pub google: bool,
+    /// The web client id the device asks Google for a server auth code with (`dev` in dev mode).
+    #[serde(default)]
+    pub google_client_id: Option<String>,
+}
+
+/// A Google sign-in: the usual session, plus the account's login for this device. The password is new on every
+/// Google sign-in (the device keeps it, so the session can be renewed without Google).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GoogleLoginResponse {
+    pub auth: crate::auth::AuthResponse,
+    pub username: String,
+    pub password: String,
 }

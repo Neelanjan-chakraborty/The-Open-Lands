@@ -36,3 +36,7 @@ client/android-game/android/app/src/main/jniLibs/**/*.so
 .spacetime/
 spacetime/*/target/
 art-src/
+
+# Google OAuth client files (secrets): never commit
+Google_Auth_*.json
+client_secret_*.json

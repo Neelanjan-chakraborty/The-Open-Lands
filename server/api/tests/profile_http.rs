@@ -245,9 +245,18 @@ async fn names_profile_google_and_deletion_work_over_http() {
     .await;
     assert_eq!(status, 200, "{session}");
     assert_eq!(
-        session["player"]["display_name"].as_str(),
+        session["auth"]["player"]["display_name"].as_str(),
         Some(name.as_str())
     );
+    // the device gets a working login for the account
+    let (status, again) = call(
+        "POST",
+        format!("{base}/auth/login"),
+        None,
+        Some(json!({ "username": session["username"], "password": session["password"] })),
+    )
+    .await;
+    assert_eq!(status, 200, "{again}");
     let (status, conflict) = call(
         "POST",
         format!("{base}/profile/google"),

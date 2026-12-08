@@ -45,6 +45,16 @@ impl GoogleMode {
         *self != Self::Off
     }
 
+    /// The web client id a device uses to request the server auth code.
+    #[must_use]
+    pub fn client_id(&self) -> Option<String> {
+        match self {
+            Self::Off => None,
+            Self::Dev => Some("dev".to_owned()),
+            Self::Live { client_id, .. } => Some(client_id.clone()),
+        }
+    }
+
     /// The Google id for a sign-in code.
     pub async fn subject(&self, code: &str) -> Result<String, AppError> {
         match self {

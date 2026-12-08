@@ -122,11 +122,13 @@ fn fit_ui(
     window: Query<&Window, With<bevy::window::PrimaryWindow>>,
     mut scale: ResMut<UiScale>,
     mut compact: ResMut<Compact>,
+    settings: Res<crate::settings::Settings>,
 ) {
     let Ok(window) = window.single() else {
         return;
     };
-    let want = (window.height() / DESIGN_H).clamp(MIN_UI_SCALE, 1.0);
+    let want = ((window.height() / DESIGN_H).clamp(MIN_UI_SCALE, 1.0) * settings.ui_size.factor())
+        .clamp(0.5, 1.4);
     if (scale.0 - want).abs() > 0.01 {
         scale.0 = want;
     }
@@ -249,6 +251,7 @@ fn spawn_hud(mut commands: Commands, icons: Res<Icons>) {
                     (Action::Collect, "Collect", "economy", "storage"),
                 ] {
                     dock.spawn((
+                        crate::tutorial::Target::of(action),
                         Tappable {
                             action,
                             enabled: true,
@@ -291,10 +294,13 @@ fn chip(
         ..default()
     });
     if let Some(action) = action {
-        chip.insert(Tappable {
-            action,
-            enabled: true,
-        });
+        chip.insert((
+            crate::tutorial::Target::of(action),
+            Tappable {
+                action,
+                enabled: true,
+            },
+        ));
     }
     chip.with_children(|c| {
         c.spawn(icons.node(sheet, icon));

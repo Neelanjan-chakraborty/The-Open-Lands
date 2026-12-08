@@ -3,10 +3,12 @@ agp = "9.4.1"
 appcompat = "1.6.1"
 material = "1.10.0"
 gamesActivity = "4.4.2"
+playGames = "21.0.0"
 
 [libraries]
 appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "appcompat" }
 material = { group = "com.google.android.material", name = "material", version.ref = "material" }
+play-games = { group = "com.google.android.gms", name = "play-services-games-v2", version.ref = "playGames" }
 games-activity = { group = "androidx.games", name = "games-activity", version.ref = "gamesActivity" }
 
 [plugins]

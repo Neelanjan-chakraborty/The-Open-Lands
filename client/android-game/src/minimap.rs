@@ -62,19 +62,21 @@ pub struct MiniMapPlugin;
 
 impl Plugin for MiniMapPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(MapOpen(std::env::var_os("TOL_MAP").is_some()))
-            .add_systems(
-                Update,
-                (
-                    setup
-                        .run_if(resource_exists::<WorldMap>)
-                        .run_if(not(resource_exists::<MiniMap>)),
-                    (fill_base, paint, show_hide, drag, place_frame)
-                        .chain()
-                        .run_if(resource_exists::<MiniMap>),
-                )
-                    .chain(),
-            );
+        app.insert_resource(MapOpen(
+            std::env::var_os("TOL_MAP").is_some() || crate::settings::Settings::load().minimap_open,
+        ))
+        .add_systems(
+            Update,
+            (
+                setup
+                    .run_if(resource_exists::<WorldMap>)
+                    .run_if(not(resource_exists::<MiniMap>)),
+                (fill_base, paint, show_hide, drag, place_frame)
+                    .chain()
+                    .run_if(resource_exists::<MiniMap>),
+            )
+                .chain(),
+        );
     }
 }
 

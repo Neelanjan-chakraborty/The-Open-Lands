@@ -77,9 +77,11 @@ fn logo(parent: &mut ChildSpawnerCommands, width: f32) {
 fn build_screen(
     mut commands: Commands,
     screen: Res<Screen>,
+    session: Res<Session>,
     roots: Query<Entity, With<ScreenRoot>>,
     mut shown: Local<Option<Screen>>,
 ) {
+    let google_ready = session.state.google_enabled;
     if *shown == Some(*screen) {
         return;
     }
@@ -170,6 +172,24 @@ fn build_screen(
                             TextFont::from_font_size(26.0),
                             TextColor(INK),
                         ));
+                    if google_ready {
+                        bottom
+                            .spawn((
+                                Tappable {
+                                    action: Action::GoogleSignIn,
+                                    enabled: true,
+                                },
+                                Node {
+                                    padding: UiRect::axes(Val::Px(12.0), Val::Px(4.0)),
+                                    ..default()
+                                },
+                            ))
+                            .with_child((
+                                Text::new("Sign in with Google Play Games"),
+                                TextFont::from_font_size(13.0),
+                                TextColor(Color::srgb(0.96, 0.92, 0.80)),
+                            ));
+                    }
                     bottom.spawn((
                         Text::new("Build a settlement. Claim the open lands."),
                         TextFont::from_font_size(14.0),

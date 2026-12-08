@@ -46,6 +46,42 @@ pub enum Command {
         q: i32,
         r: i32,
     },
+    /// Remember how far the walkthrough got (100 = finished).
+    TutorialStep {
+        step: i16,
+    },
+    /// Claim every reached tier of an achievement (quietly: nothing to claim is not an error).
+    ClaimAchievement {
+        id: String,
+    },
+    /// Link this account to the Google Play Games account the code belongs to.
+    LinkGoogle {
+        code: String,
+    },
+    /// Switch to the account linked to the Google Play Games account the code belongs to.
+    GoogleLogin {
+        code: String,
+    },
+    /// Show a short message in the toast chip.
+    Toast {
+        text: String,
+    },
+    /// Load my achievements and milestones.
+    LoadAchievements,
+    /// Load another player's public profile.
+    LoadPublic {
+        id: uuid::Uuid,
+    },
+    /// Change the avatar, bio or title.
+    UpdateProfile {
+        avatar: Option<i16>,
+        bio: Option<String>,
+        title: Option<String>,
+    },
+    /// Forget this device's account and start a new guest (the old one stays on the server).
+    SwitchAccount,
+    /// Delete my account for good.
+    DeleteAccount,
     /// Ask whether a name is acceptable and free.
     CheckName {
         name: String,
@@ -112,6 +148,14 @@ pub struct ApiState {
     pub player_id: Option<uuid::Uuid>,
     /// My profile (name, title, avatar, walkthrough step ...).
     pub profile: Option<tol_protocol::profile::ProfileResponse>,
+    /// My achievements and milestones (loaded when the menu opens).
+    pub achievements: Vec<tol_protocol::profile::AchievementDto>,
+    /// The public profile being looked at.
+    pub public: Option<tol_protocol::profile::PublicProfile>,
+    /// Google sign-in is set up on this server.
+    pub google_enabled: bool,
+    /// The web client id to ask Google for a sign-in code with (`dev` on a dev server).
+    pub google_client_id: Option<String>,
     /// The last answer to a name check: (the name asked about, the answer).
     pub name_check: Option<(String, tol_protocol::profile::NameCheckResponse)>,
     pub economy: Option<EconomySnapshotResponse>,
@@ -278,7 +322,7 @@ fn unix_now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-fn data_dir() -> PathBuf {
+pub(crate) fn data_dir() -> PathBuf {
     #[cfg(target_os = "android")]
     if let Some(app) = bevy::android::ANDROID_APP.get() {
         if let Some(dir) = app.internal_data_path() {
@@ -317,6 +361,9 @@ fn guest() -> Guest {
 }
 
 // ------------------------------------------------------------------------------------------------ HTTP
+
+/// A "failure" that only means: start the session over with what is saved now.
+const RESTART: u16 = 1000;
 
 struct Failure {
     status: u16,
@@ -517,6 +564,8 @@ fn refresh(http: &Http, shared: &Arc<Mutex<ApiState>>, full: bool) -> Result<(),
     }
     let profile: Option<tol_protocol::profile::ProfileResponse> =
         http.call("GET", "/profile", None).ok();
+    let google: Option<tol_protocol::profile::AuthConfigResponse> =
+        http.call("GET", "/auth/config", None).ok();
     let economy: EconomySnapshotResponse = http.call("GET", "/economy", None)?;
     let armies: ArmiesResponse = http.call("GET", "/armies", None)?;
     let home = shared.lock().ok().and_then(|s| s.home);
@@ -539,6 +588,8 @@ fn refresh(http: &Http, shared: &Arc<Mutex<ApiState>>, full: bool) -> Result<(),
         s.depleted = depleted.map(|d| d.props).unwrap_or_default();
         s.set_economy(economy);
         s.profile = profile.or(s.profile.take());
+        s.google_enabled = google.as_ref().is_some_and(|g| g.google);
+        s.google_client_id = google.and_then(|g| g.google_client_id);
         s.armies = armies.armies;
         s.vision = vision;
         s.social = social;
@@ -565,6 +616,103 @@ fn handle(http: &Http, shared: &Arc<Mutex<ApiState>>, command: Command) -> Resul
             set(shared, |s| {
                 s.set_economy(economy);
                 s.message = Some(format!("Moved the building to {q},{r}"));
+            });
+        }
+        Command::TutorialStep { step } => {
+            let body = serde_json::to_value(tol_protocol::profile::TutorialRequest { step })
+                .map_err(Failure::net)?;
+            let profile: tol_protocol::profile::ProfileResponse =
+                http.call("POST", "/profile/tutorial", Some(body))?;
+            set(shared, |s| s.profile = Some(profile));
+        }
+        Command::ClaimAchievement { id } => {
+            let claim: Result<tol_protocol::profile::ClaimResponse, Failure> =
+                http.call("POST", &format!("/achievements/{id}/claim"), None);
+            if let Ok(claim) = claim {
+                let r = claim.reward;
+                let economy: EconomySnapshotResponse = http.call("GET", "/economy", None)?;
+                let profile: tol_protocol::profile::ProfileResponse =
+                    http.call("GET", "/profile", None)?;
+                let list: Option<tol_protocol::profile::AchievementsResponse> =
+                    http.call("GET", "/achievements", None).ok();
+                set(shared, |s| {
+                    s.set_economy(economy);
+                    s.profile = Some(profile);
+                    if let Some(list) = list {
+                        s.achievements = list.achievements;
+                    }
+                    s.message = Some(format!(
+                        "Reward: {} food, {} wood, {} stone, {} gold",
+                        r.food, r.wood, r.stone, r.gold
+                    ));
+                });
+            }
+        }
+        Command::Toast { text } => set(shared, |s| s.message = Some(text)),
+        Command::LinkGoogle { code } => {
+            let body = serde_json::to_value(tol_protocol::profile::GoogleCodeRequest { code })
+                .map_err(Failure::net)?;
+            let profile: tol_protocol::profile::ProfileResponse =
+                http.call("POST", "/profile/google", Some(body))?;
+            set(shared, |s| {
+                s.profile = Some(profile);
+                s.message = Some("Google Play Games is linked to your account".into());
+            });
+        }
+        Command::GoogleLogin { code } => {
+            let body = serde_json::to_value(tol_protocol::profile::GoogleCodeRequest { code })
+                .map_err(Failure::net)?;
+            let done: tol_protocol::profile::GoogleLoginResponse =
+                http.call("POST", "/auth/google/login", Some(body))?;
+            // this device now holds that account's login: save it and start over as that player
+            save_guest(&Guest {
+                username: done.username,
+                password: done.password,
+                token: Some(done.auth.token),
+                expires: done.auth.expires_at.timestamp(),
+            });
+            set(shared, |s| *s = ApiState::default());
+            return Err(Failure {
+                status: RESTART,
+                message: "signed in with Google".into(),
+            });
+        }
+        Command::LoadAchievements => {
+            let list: tol_protocol::profile::AchievementsResponse =
+                http.call("GET", "/achievements", None)?;
+            set(shared, |s| s.achievements = list.achievements);
+        }
+        Command::LoadPublic { id } => {
+            let p: tol_protocol::profile::PublicProfile =
+                http.call("GET", &format!("/players/{id}/profile"), None)?;
+            set(shared, |s| s.public = Some(p));
+        }
+        Command::UpdateProfile { avatar, bio, title } => {
+            let body = serde_json::to_value(tol_protocol::profile::UpdateProfileRequest {
+                avatar,
+                bio,
+                title,
+            })
+            .map_err(Failure::net)?;
+            let profile: tol_protocol::profile::ProfileResponse =
+                http.call("PUT", "/profile", Some(body))?;
+            set(shared, |s| s.profile = Some(profile));
+        }
+        Command::SwitchAccount => {
+            let _ = std::fs::remove_file(guest_path());
+            set(shared, |s| *s = ApiState::default());
+            return Err(Failure {
+                status: 401,
+                message: "starting a new guest account".into(),
+            });
+        }
+        Command::DeleteAccount => {
+            let _: Value = http.call("DELETE", "/player", None)?;
+            let _ = std::fs::remove_file(guest_path());
+            set(shared, |s| *s = ApiState::default());
+            return Err(Failure {
+                status: 401,
+                message: "account deleted; starting a new guest account".into(),
             });
         }
         Command::CheckName { name } => {
@@ -712,6 +860,10 @@ fn run(base: &str, shared: &Arc<Mutex<ApiState>>, rx: &mpsc::Receiver<Command>) 
         match rx.recv_timeout(REFRESH) {
             Ok(command) => {
                 if let Err(f) = handle(&http, shared, command) {
+                    if f.status == RESTART {
+                        // sign in again with the saved account (no token to forget)
+                        http.token = None;
+                    }
                     if f.status == 401 {
                         http.token = None;
                         forget_token();

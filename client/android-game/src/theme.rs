@@ -54,8 +54,8 @@ pub fn button(enabled: bool) -> ImageNode {
     let mut node = sliced(
         get().map(|t| t.button.clone()).unwrap_or_default(),
         BorderRect {
-            min_inset: Vec2::new(30.0, 14.0),
-            max_inset: Vec2::new(30.0, 14.0),
+            min_inset: Vec2::new(30.0, 11.0),
+            max_inset: Vec2::new(30.0, 11.0),
         },
     );
     node.color = if enabled {

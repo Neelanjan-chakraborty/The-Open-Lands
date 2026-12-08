@@ -120,6 +120,14 @@ pub(crate) enum Action {
     NameConfirm,
     NameLater,
     NameSuggest(usize),
+    /// Leave the walkthrough (or continue past its last card).
+    TutorialSkip,
+    /// Jump to the next walkthrough step.
+    TutorialNext,
+    /// Home screen: switch to the account linked to my Google Play Games account.
+    GoogleSignIn,
+    /// Something in the main menu.
+    Menu(crate::menu::MenuAction),
     /// Does nothing (a card that must swallow taps so they do not reach what is behind it).
     Noop,
     /// Fold the minimap in or out.
@@ -223,6 +231,10 @@ struct Modes<'w> {
     screen: ResMut<'w, crate::screens::Screen>,
     focus: ResMut<'w, crate::textinput::Focus>,
     name: ResMut<'w, crate::namescreen::NamePrompt>,
+    tut: ResMut<'w, crate::tutorial::Tutorial>,
+    settings: Res<'w, crate::settings::Settings>,
+    menu_ui: ResMut<'w, crate::menu::Menu>,
+    google: ResMut<'w, crate::google::Google>,
     session: Res<'w, Session>,
     crew: ResMut<'w, crate::workers::Crew>,
     pan: ResMut<'w, crate::workers::PanTo>,
@@ -346,11 +358,33 @@ fn pointer(
             for (button, _, _) in top.into_iter().filter(|(b, _, _)| b.enabled) {
                 {
                     match (button.action, selected.0) {
-                        (Action::Collect, _) => api.send(Command::Collect),
+                        (Action::Collect, _) => {
+                            modes.tut.collected = true;
+                            api.send(Command::Collect);
+                        }
+                        (Action::Menu(a), _) => modes.menu_ui.click = Some(a),
+                        (Action::GoogleSignIn, _) => {
+                            let m = &mut modes;
+                            crate::google::begin(
+                                &mut m.google,
+                                &m.session,
+                                &api,
+                                crate::google::Intent::Login,
+                            );
+                        }
+                        (Action::TutorialNext, _) => {
+                            let m = &mut modes;
+                            crate::tutorial::next(&m.session, &api, &mut m.tut, &mut m.name);
+                        }
+                        (Action::TutorialSkip, _) => {
+                            let m = &mut modes;
+                            crate::tutorial::finish(&m.session, &api, &mut m.tut, &mut m.name);
+                        }
                         (Action::Noop, _) => {}
                         (Action::Play, _) => {
                             *modes.screen = crate::screens::Screen::Playing;
-                            crate::namescreen::ask_if_unnamed(&modes.session, &mut modes.name);
+                            let m = &mut modes;
+                            crate::tutorial::on_play(&m.session, &api, &mut m.tut, &mut m.name);
                         }
                         (Action::FocusField(e), _) => modes.focus.0 = Some(e),
                         (Action::NameConfirm, _) => {
@@ -432,6 +466,7 @@ fn pointer(
                             modes.placing.0 = None;
                             modes.sidebar.open = None;
                             modes.menu.0 = true;
+                            modes.tut.menu_opened = true;
                         }
                         (Action::Cancel, _) => {
                             modes.placing.0 = None;
@@ -533,6 +568,7 @@ fn pointer(
             let tapped = worldgen::generate_tile(&world.config, tile).map(|_| (tile.q, tile.r));
             // Placing: tapping the chosen tile again puts the building down (same as "Place here").
             if let (Some(kind), Some(at)) = (modes.placing.0, tapped)
+                && modes.settings.tap_again_to_place
                 && selected.0 == Some(at)
                 && placement::first_block(&evaluate(kind, at, &modes.session.state, &world, None))
                     .is_none()
@@ -916,7 +952,7 @@ fn rebuild_panel(
             text_line(p, format!("HP {}  -  {}", m.hp, m.label()), 14.0, DIM);
             text_line(
                 p,
-                "Tap a tree, rock, ore or bush to gather (it carries the load home and keeps going), the ground to walk, or a building site to build.",
+                "Tap a tree, rock, ore or bush to gather (it carries the load home), the ground to walk, or a building site to build.",
                 12.0,
                 DIM,
             );

@@ -5,17 +5,22 @@ mod armies;
 mod art;
 mod bake;
 mod camera;
+mod google;
 mod hud;
 mod live;
+mod menu;
 mod minimap;
 mod namescreen;
 mod native_input;
 mod roads;
 mod screens;
+mod settings;
+mod share;
 mod shop;
 mod sidebar;
 mod textinput;
 mod theme;
+mod tutorial;
 mod ui;
 mod workers;
 mod world;
@@ -63,12 +68,19 @@ pub fn main() {
             hud::HudPlugin,
             sidebar::SidebarPlugin,
             minimap::MiniMapPlugin,
+            settings::SettingsPlugin,
             screens::ScreensPlugin,
-            textinput::TextInputPlugin,
-            namescreen::NameScreenPlugin,
             workers::WorkersPlugin,
             armies::ArmiesPlugin,
             roads::RoadsPlugin,
+        ))
+        .add_plugins((
+            menu::MenuPlugin,
+            textinput::TextInputPlugin,
+            namescreen::NameScreenPlugin,
+            tutorial::TutorialPlugin,
+            share::SharePlugin,
+            google::GooglePlugin,
         ))
         .add_systems(PreStartup, theme::load)
         .add_systems(Startup, setup)

@@ -153,6 +153,22 @@ fn spawn_rail(mut commands: Commands, icons: Res<Icons>) {
             crate::theme::panel(),
         ))
         .with_children(|rail| {
+            // the profile and menu button
+            rail.spawn((
+                Tappable {
+                    action: Action::Menu(crate::menu::MenuAction::Open(crate::menu::Tab::Profile)),
+                    enabled: true,
+                },
+                Node {
+                    width: Val::Px(RAIL_W - 8.0),
+                    height: Val::Px(RAIL_W - 8.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    ..default()
+                },
+                crate::theme::button(true),
+            ))
+            .with_child(icons.node("ui", "profile"));
             for (tab, sheet, icon) in [
                 (Tab::Chat, "ui", "chat"),
                 (Tab::Feed, "ui", "notifications"),
@@ -723,6 +739,10 @@ fn stats_view(p: &mut ChildSpawnerCommands, side: &Sidebar, session: &Session, i
 
 fn entry_row(list: &mut ChildSpawnerCommands, e: &LeaderboardEntryDto, own: bool, top: i64) {
     list.spawn((
+        Tappable {
+            action: Action::Menu(crate::menu::MenuAction::View(e.player_id)),
+            enabled: true,
+        },
         Node {
             column_gap: Val::Px(8.0),
             padding: UiRect::axes(Val::Px(6.0), Val::Px(4.0)),
