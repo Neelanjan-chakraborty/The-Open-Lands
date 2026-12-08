@@ -249,3 +249,53 @@ pub async fn leaderboard(
         me: mine.map(entry),
     }))
 }
+
+pub async fn dm_threads(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<tol_protocol::social::DmThreadsResponse>, AppError> {
+    let rows = state.world.dm_threads(user.player_id).await?;
+    Ok(Json(tol_protocol::social::DmThreadsResponse {
+        threads: rows
+            .into_iter()
+            .map(|t| tol_protocol::social::DmThreadDto {
+                player_id: t.other,
+                name: t.other_name,
+                avatar: t.avatar,
+                status: t.status.as_str().to_owned(),
+                started_by_me: t.started_by_me,
+                blocked_by_me: t.blocked_by_me,
+                last_body: t.last_body,
+                last_at: t.last_at,
+                unread: t.unread,
+            })
+            .collect(),
+    }))
+}
+
+pub async fn dm_accept(
+    State(state): State<AppState>,
+    user: AuthUser,
+    axum::extract::Path(player): axum::extract::Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    state.world.accept_dm(user.player_id, player).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn dm_block(
+    State(state): State<AppState>,
+    user: AuthUser,
+    axum::extract::Path(player): axum::extract::Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    state.world.block_dm(user.player_id, player).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn dm_unblock(
+    State(state): State<AppState>,
+    user: AuthUser,
+    axum::extract::Path(player): axum::extract::Path<Uuid>,
+) -> Result<StatusCode, AppError> {
+    state.world.unblock_dm(user.player_id, player).await?;
+    Ok(StatusCode::NO_CONTENT)
+}

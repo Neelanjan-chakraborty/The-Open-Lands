@@ -8,7 +8,7 @@ use tol_model::{BuildingKind, ResourceKind};
 use crate::{
     api::ApiState,
     art::Art,
-    hud::{HudRect, Icons},
+    hud::Icons,
     ui::{Action, DIM, INK, Tappable, kind_name, text_line},
 };
 
@@ -56,201 +56,136 @@ pub fn spawn_shop(
                 .map_or(0, |r| r.amount)
         })
     };
-    // A card in the middle of a dimmed screen: tapping the dimmed part closes it (the scrim is a button
-    // behind the card; the card itself is a button that does nothing, so taps on it never reach the scrim).
-    commands
-        .spawn((
-            super::ui::PanelRoot,
-            HudRect,
-            Tappable {
-                action: Action::Cancel,
-                enabled: true,
-            },
-            Node {
-                position_type: PositionType::Absolute,
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                justify_content: JustifyContent::Center,
+    // A card in the middle of a dimmed screen (tap outside to close).
+    let width = if compact { 560.0 } else { 700.0 };
+    let sheet_id = crate::cards::spawn_card(commands, super::ui::PanelRoot, Action::Cancel, width);
+    commands.entity(sheet_id).with_children(|sheet| {
+        sheet
+            .spawn(Node {
+                column_gap: Val::Px(8.0),
                 align_items: AlignItems::Center,
                 ..default()
-            },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.55)),
-        ))
-        .with_children(|scrim| {
-            scrim
-                .spawn((
-                    Tappable {
-                        action: Action::Noop,
-                        enabled: true,
-                    },
-                    crate::hud::Scrollable,
-                    ScrollPosition::default(),
-                    Node {
-                        max_width: Val::Percent(94.0),
-                        max_height: Val::Percent(92.0),
-                        padding: UiRect::all(Val::Px(18.0)),
-                        flex_direction: FlexDirection::Column,
-                        row_gap: Val::Px(8.0),
-                        overflow: Overflow::scroll_y(),
-                        ..default()
-                    },
-                    crate::theme::panel(),
-                ))
-                .with_children(|sheet| {
-                    sheet
-                        .spawn(Node {
-                            justify_content: JustifyContent::SpaceBetween,
+            })
+            .with_children(|t| {
+                t.spawn(icons.node("economy", "build"));
+                t.spawn((
+                    Text::new("Build"),
+                    TextFont::from_font_size(19.0),
+                    TextColor(GOLD),
+                ));
+            });
+        sheet
+            .spawn(Node {
+                flex_wrap: FlexWrap::Wrap,
+                column_gap: Val::Px(8.0),
+                row_gap: Val::Px(8.0),
+                ..default()
+            })
+            .with_children(|grid| {
+                for kind in BuildingKind::ALL {
+                    let Some(level) = config.building_level(kind, 1) else {
+                        continue;
+                    };
+                    let cost = &level.cost;
+                    let affordable = have(ResourceKind::Food) >= cost.food
+                        && have(ResourceKind::Wood) >= cost.wood
+                        && have(ResourceKind::Stone) >= cost.stone
+                        && have(ResourceKind::Gold) >= cost.gold;
+                    grid.spawn((
+                        Tappable {
+                            action: Action::Pick(kind),
+                            enabled: affordable,
+                        },
+                        Node {
+                            width: Val::Px(card_w),
+                            flex_direction: FlexDirection::Column,
                             align_items: AlignItems::Center,
+                            padding: UiRect::all(Val::Px(6.0)),
+                            row_gap: Val::Px(3.0),
                             ..default()
-                        })
-                        .with_children(|bar| {
-                            bar.spawn(Node {
-                                column_gap: Val::Px(8.0),
-                                align_items: AlignItems::Center,
-                                ..default()
-                            })
-                            .with_children(|t| {
-                                t.spawn(icons.node("economy", "build"));
-                                t.spawn((
-                                    Text::new("Build"),
-                                    TextFont::from_font_size(19.0),
-                                    TextColor(GOLD),
-                                ));
-                            });
-                            bar.spawn((
-                                Tappable {
-                                    action: Action::Cancel,
-                                    enabled: true,
-                                },
-                                Node {
-                                    padding: UiRect::axes(Val::Px(14.0), Val::Px(5.0)),
-                                    ..default()
-                                },
-                                crate::theme::button(true),
-                            ))
-                            .with_child((
-                                Text::new("Close"),
-                                TextFont::from_font_size(14.0),
-                                TextColor(INK),
-                            ));
-                        });
-                    sheet
-                        .spawn(Node {
-                            flex_wrap: FlexWrap::Wrap,
-                            column_gap: Val::Px(8.0),
-                            row_gap: Val::Px(8.0),
-                            ..default()
-                        })
-                        .with_children(|grid| {
-                            for kind in BuildingKind::ALL {
-                                let Some(level) = config.building_level(kind, 1) else {
-                                    continue;
-                                };
-                                let cost = &level.cost;
-                                let affordable = have(ResourceKind::Food) >= cost.food
-                                    && have(ResourceKind::Wood) >= cost.wood
-                                    && have(ResourceKind::Stone) >= cost.stone
-                                    && have(ResourceKind::Gold) >= cost.gold;
-                                grid.spawn((
-                                    Tappable {
-                                        action: Action::Pick(kind),
-                                        enabled: affordable,
-                                    },
+                        },
+                        crate::theme::button(affordable),
+                    ))
+                    .with_children(|card| {
+                        let portrait = art.and_then(|a| a.building_portrait(kind));
+                        match portrait {
+                            Some((image, rect)) => {
+                                let mut node = ImageNode::new(image);
+                                node.rect = Some(rect);
+                                card.spawn((
+                                    node,
                                     Node {
-                                        width: Val::Px(card_w),
-                                        flex_direction: FlexDirection::Column,
-                                        align_items: AlignItems::Center,
-                                        padding: UiRect::all(Val::Px(6.0)),
-                                        row_gap: Val::Px(3.0),
+                                        height: Val::Px(picture_h),
+                                        aspect_ratio: Some(rect.width() / rect.height()),
                                         ..default()
                                     },
-                                    crate::theme::button(affordable),
-                                ))
-                                .with_children(|card| {
-                                    let portrait = art.and_then(|a| a.building_portrait(kind));
-                                    match portrait {
-                                        Some((image, rect)) => {
-                                            let mut node = ImageNode::new(image);
-                                            node.rect = Some(rect);
-                                            card.spawn((
-                                                node,
-                                                Node {
-                                                    height: Val::Px(picture_h),
-                                                    aspect_ratio: Some(
-                                                        rect.width() / rect.height(),
-                                                    ),
-                                                    ..default()
-                                                },
-                                            ));
-                                        }
-                                        None => {
-                                            card.spawn(Node {
-                                                height: Val::Px(picture_h),
-                                                ..default()
-                                            });
-                                        }
-                                    }
-                                    text_line(
-                                        card,
-                                        kind_name(kind),
-                                        14.0,
-                                        if affordable { INK } else { DIM },
-                                    );
-                                    if !compact {
-                                        text_line(card, blurb(kind), 11.0, DIM);
-                                    }
-                                    card.spawn(Node {
-                                        column_gap: Val::Px(6.0),
-                                        flex_wrap: FlexWrap::Wrap,
-                                        justify_content: JustifyContent::Center,
-                                        ..default()
-                                    })
-                                    .with_children(|costs| {
-                                        for (icon, need, kind) in [
-                                            ("food", cost.food, ResourceKind::Food),
-                                            ("wood", cost.wood, ResourceKind::Wood),
-                                            ("stone", cost.stone, ResourceKind::Stone),
-                                            ("gold", cost.gold, ResourceKind::Gold),
-                                        ] {
-                                            if need <= 0 {
-                                                continue;
-                                            }
-                                            costs
-                                                .spawn(Node {
-                                                    align_items: AlignItems::Center,
-                                                    column_gap: Val::Px(2.0),
-                                                    ..default()
-                                                })
-                                                .with_children(|c| {
-                                                    c.spawn(
-                                                        icons.node_sized("economy", icon, 16.0),
-                                                    );
-                                                    text_line(
-                                                        c,
-                                                        need.to_string(),
-                                                        12.0,
-                                                        if have(kind) >= need {
-                                                            INK
-                                                        } else {
-                                                            Color::srgb(0.9, 0.45, 0.35)
-                                                        },
-                                                    );
-                                                });
-                                        }
-                                    });
-                                    card.spawn(Node {
+                                ));
+                            }
+                            None => {
+                                card.spawn(Node {
+                                    height: Val::Px(picture_h),
+                                    ..default()
+                                });
+                            }
+                        }
+                        text_line(
+                            card,
+                            kind_name(kind),
+                            14.0,
+                            if affordable { INK } else { DIM },
+                        );
+                        if !compact {
+                            text_line(card, blurb(kind), 11.0, DIM);
+                        }
+                        card.spawn(Node {
+                            column_gap: Val::Px(6.0),
+                            flex_wrap: FlexWrap::Wrap,
+                            justify_content: JustifyContent::Center,
+                            ..default()
+                        })
+                        .with_children(|costs| {
+                            for (icon, need, kind) in [
+                                ("food", cost.food, ResourceKind::Food),
+                                ("wood", cost.wood, ResourceKind::Wood),
+                                ("stone", cost.stone, ResourceKind::Stone),
+                                ("gold", cost.gold, ResourceKind::Gold),
+                            ] {
+                                if need <= 0 {
+                                    continue;
+                                }
+                                costs
+                                    .spawn(Node {
                                         align_items: AlignItems::Center,
                                         column_gap: Val::Px(2.0),
                                         ..default()
                                     })
                                     .with_children(|c| {
-                                        c.spawn(icons.node_sized("economy", "time", 14.0));
-                                        text_line(c, clock(level.build_seconds), 11.0, DIM);
+                                        c.spawn(icons.node_sized("economy", icon, 16.0));
+                                        text_line(
+                                            c,
+                                            need.to_string(),
+                                            12.0,
+                                            if have(kind) >= need {
+                                                INK
+                                            } else {
+                                                Color::srgb(0.9, 0.45, 0.35)
+                                            },
+                                        );
                                     });
-                                });
                             }
                         });
-                });
-        })
-        .id()
+                        card.spawn(Node {
+                            align_items: AlignItems::Center,
+                            column_gap: Val::Px(2.0),
+                            ..default()
+                        })
+                        .with_children(|c| {
+                            c.spawn(icons.node_sized("economy", "time", 14.0));
+                            text_line(c, clock(level.build_seconds), 11.0, DIM);
+                        });
+                    });
+                }
+            });
+    });
+    sheet_id
 }

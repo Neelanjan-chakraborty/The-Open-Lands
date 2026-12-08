@@ -34,6 +34,7 @@ pub async fn world_socket(
 
 async fn run(mut socket: WebSocket, state: AppState, player: uuid::Uuid) {
     let hub = state.presence.clone();
+    hub.connect(player);
     let mut dirty = hub.subscribe_dirty();
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -79,5 +80,5 @@ async fn run(mut socket: WebSocket, state: AppState, player: uuid::Uuid) {
             },
         }
     }
-    hub.remove(player);
+    hub.disconnect(player);
 }

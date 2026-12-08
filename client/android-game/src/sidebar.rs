@@ -19,7 +19,6 @@ use crate::{
 };
 
 const RAIL_W: f32 = 56.0;
-const DRAWER_W: f32 = 340.0;
 const GOLD: Color = Color::srgb(0.93, 0.74, 0.30);
 const CARD: Color = Color::srgba(1.0, 1.0, 1.0, 0.06);
 const MINE: Color = Color::srgba(0.93, 0.74, 0.30, 0.20);
@@ -850,29 +849,10 @@ fn rebuild_drawer(
         return;
     };
     let now = session.state.server_now();
-    commands
-        .spawn((
-            DrawerRoot,
-            HudRect,
-            crate::hud::Scrollable,
-            ScrollPosition::default(),
-            Node {
-                position_type: PositionType::Absolute,
-                top: Val::Px(BAR_H + 8.0),
-                left: Val::Px(RAIL_W + 16.0),
-                width: Val::Px(DRAWER_W),
-                max_height: Val::Percent(78.0),
-                padding: UiRect::all(Val::Px(20.0)),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(8.0),
-                overflow: Overflow::scroll_y(),
-                ..default()
-            },
-            crate::theme::panel(),
-        ))
-        .with_children(|p| match tab {
-            Tab::Chat => chat_view(p, &side, &session, &icons, now),
-            Tab::Feed => feed_view(p, &session, &notices, &icons, now),
-            Tab::Stats => stats_view(p, &side, &session, &icons),
-        });
+    let card = crate::cards::spawn_card(&mut commands, DrawerRoot, Action::DismissCard, 520.0);
+    commands.entity(card).with_children(|p| match tab {
+        Tab::Chat => chat_view(p, &side, &session, &icons, now),
+        Tab::Feed => feed_view(p, &session, &notices, &icons, now),
+        Tab::Stats => stats_view(p, &side, &session, &icons),
+    });
 }

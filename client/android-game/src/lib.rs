@@ -5,6 +5,7 @@ mod armies;
 mod art;
 mod bake;
 mod camera;
+mod cards;
 mod fog;
 mod google;
 mod hud;
@@ -86,6 +87,7 @@ pub fn main() {
             fog::FogPlugin,
         ))
         .add_systems(PreStartup, theme::load)
+        .add_systems(Update, theme::restyle)
         .add_systems(Startup, setup)
         .add_systems(
             Update,

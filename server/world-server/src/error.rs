@@ -328,6 +328,14 @@ pub enum SocialError {
     ChatForbidden,
     #[error("message not found")]
     MessageNotFound,
+    #[error("wait for them to answer your first message")]
+    DmAwaitingAccept,
+    #[error("that conversation is blocked")]
+    DmBlocked,
+    #[error("you blocked that conversation; unblock it first")]
+    DmYouBlocked,
+    #[error("there is no message request from that player")]
+    DmNoRequest,
     #[error("you already reported that message")]
     AlreadyReported,
     #[error("corrupt social state: {0}")]

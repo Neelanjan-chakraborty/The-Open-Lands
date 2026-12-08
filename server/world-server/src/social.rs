@@ -179,6 +179,9 @@ impl WorldService {
             return Err(SocialError::ChatRateLimited);
         }
         let (channel, recipient, kingdom) = self.channel_for(&mut tx, sender, &target).await?;
+        if let ChatTarget::Direct(other) = &target {
+            self.dm_gate(&mut tx, sender, *other, &channel, now).await?;
+        }
         let row = self
             .insert_chat(
                 &mut tx, &channel, "text", sender, recipient, kingdom, body, None, now,
@@ -244,6 +247,9 @@ impl WorldService {
         .fetch_all(&mut *tx)
         .await?;
         rows.reverse();
+        if let (ChatTarget::Direct(other), Some(last)) = (&target, rows.last()) {
+            self.mark_dm_read(viewer.as_uuid(), *other, last.id).await?;
+        }
         Ok(rows)
     }
 
@@ -1184,4 +1190,262 @@ pub struct AllianceRow {
     pub ended_at: Option<DateTime<Utc>>,
     pub broken_by: Option<Uuid>,
     pub dissolve_requested_by: Option<Uuid>,
+}
+
+// ------------------------------------------------------------------ direct messages
+
+/// A conversation as the reader sees it.
+#[derive(Debug, Clone)]
+pub struct DmThreadRow {
+    pub other: Uuid,
+    pub other_name: String,
+    pub avatar: i16,
+    pub status: tol_core::dm::Status,
+    /// I started it.
+    pub started_by_me: bool,
+    pub blocked_by_me: bool,
+    pub last_body: Option<String>,
+    pub last_at: Option<DateTime<Utc>>,
+    /// Messages from the other side I have not read.
+    pub unread: i64,
+}
+
+impl WorldService {
+    /// Apply the direct-message rules for `sender` writing to `other`, creating or opening the conversation.
+    async fn dm_gate(
+        &self,
+        tx: &mut Transaction<'static, Postgres>,
+        sender: Uuid,
+        other: Uuid,
+        channel: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), SocialError> {
+        use tol_core::dm::{Refusal, Status, Thread, Verdict, gate};
+        let (low, high) = if sender < other {
+            (sender, other)
+        } else {
+            (other, sender)
+        };
+        let row: Option<(Uuid, String, Option<Uuid>)> = sqlx::query_as(
+            "SELECT requested_by, status, blocked_by FROM dm_threads \
+             WHERE player_low = $1 AND player_high = $2 FOR UPDATE",
+        )
+        .bind(low)
+        .bind(high)
+        .fetch_optional(&mut **tx)
+        .await?;
+        let thread = match row {
+            None => None,
+            Some((requested_by, status, blocked_by)) => {
+                let (starter_messages,): (i64,) = sqlx::query_as(
+                    "SELECT count(*) FROM chat_messages WHERE channel = $1 AND sender_player_id = $2",
+                )
+                .bind(channel)
+                .bind(requested_by)
+                .fetch_one(&mut **tx)
+                .await?;
+                Some(Thread {
+                    status: Status::parse(&status).ok_or(SocialError::Corrupt("dm status"))?,
+                    started_by_sender: requested_by == sender,
+                    blocked_by_sender: blocked_by == Some(sender),
+                    starter_messages,
+                })
+            }
+        };
+        match gate(thread) {
+            Ok(Verdict::Start) => {
+                sqlx::query(
+                    "INSERT INTO dm_threads (world_id, player_low, player_high, requested_by, status, \
+                                             created_at, updated_at) \
+                     VALUES ($1, $2, $3, $4, 'pending', $5, $5)",
+                )
+                .bind(self.record().id)
+                .bind(low)
+                .bind(high)
+                .bind(sender)
+                .bind(now)
+                .execute(&mut **tx)
+                .await?;
+                Ok(())
+            }
+            Ok(Verdict::Allow) => Ok(()),
+            Ok(Verdict::Accept) => {
+                sqlx::query(
+                    "UPDATE dm_threads SET status = 'accepted', updated_at = $3 \
+                     WHERE player_low = $1 AND player_high = $2",
+                )
+                .bind(low)
+                .bind(high)
+                .bind(now)
+                .execute(&mut **tx)
+                .await?;
+                Ok(())
+            }
+            Err(Refusal::AwaitingAccept) => Err(SocialError::DmAwaitingAccept),
+            Err(Refusal::Blocked) => Err(SocialError::DmBlocked),
+            Err(Refusal::YouBlocked) => Err(SocialError::DmYouBlocked),
+        }
+    }
+
+    /// My conversations, newest activity first, with the last message and what I have not read.
+    pub async fn dm_threads(&self, player: PlayerId) -> Result<Vec<DmThreadRow>, SocialError> {
+        let me = player.as_uuid();
+        type Row = (
+            Uuid,
+            String,
+            i16,
+            String,
+            Uuid,
+            Option<Uuid>,
+            Option<String>,
+            Option<DateTime<Utc>>,
+            i64,
+        );
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT o.id, o.display_name, o.avatar, t.status, t.requested_by, t.blocked_by, \
+                    last.body, last.created_at, \
+                    (SELECT count(*) FROM chat_messages m \
+                      WHERE m.channel = 'dm:' || t.player_low::text || ':' || t.player_high::text \
+                        AND m.sender_player_id <> $1 \
+                        AND m.id > CASE WHEN t.player_low = $1 THEN t.low_read ELSE t.high_read END) \
+             FROM dm_threads t \
+             JOIN players o ON o.id = CASE WHEN t.player_low = $1 THEN t.player_high ELSE t.player_low END \
+             LEFT JOIN LATERAL ( \
+                 SELECT body, created_at FROM chat_messages m \
+                  WHERE m.channel = 'dm:' || t.player_low::text || ':' || t.player_high::text \
+                  ORDER BY m.id DESC LIMIT 1) last ON TRUE \
+             WHERE t.world_id = $2 AND (t.player_low = $1 OR t.player_high = $1) \
+             ORDER BY COALESCE(last.created_at, t.created_at) DESC LIMIT 100",
+        )
+        .bind(me)
+        .bind(self.record().id)
+        .fetch_all(self.pool())
+        .await?;
+        rows.into_iter()
+            .map(
+                |(
+                    other,
+                    other_name,
+                    avatar,
+                    status,
+                    requested_by,
+                    blocked_by,
+                    last_body,
+                    last_at,
+                    unread,
+                )| {
+                    Ok(DmThreadRow {
+                        other,
+                        other_name,
+                        avatar,
+                        status: tol_core::dm::Status::parse(&status)
+                            .ok_or(SocialError::Corrupt("dm status"))?,
+                        started_by_me: requested_by == me,
+                        blocked_by_me: blocked_by == Some(me),
+                        last_body,
+                        last_at,
+                        unread,
+                    })
+                },
+            )
+            .collect()
+    }
+
+    /// Accept a message request from `other` (a reply does the same).
+    pub async fn accept_dm(&self, player: PlayerId, other: Uuid) -> Result<(), SocialError> {
+        let me = player.as_uuid();
+        let (low, high) = if me < other { (me, other) } else { (other, me) };
+        let changed = sqlx::query(
+            "UPDATE dm_threads SET status = 'accepted', updated_at = $4 \
+             WHERE player_low = $1 AND player_high = $2 AND status = 'pending' AND requested_by <> $3",
+        )
+        .bind(low)
+        .bind(high)
+        .bind(me)
+        .bind(self.now())
+        .execute(self.pool())
+        .await?
+        .rows_affected();
+        if changed == 0 {
+            return Err(SocialError::DmNoRequest);
+        }
+        Ok(())
+    }
+
+    /// Block the conversation with `other` (nothing is delivered either way until it is unblocked).
+    pub async fn block_dm(&self, player: PlayerId, other: Uuid) -> Result<(), SocialError> {
+        let me = player.as_uuid();
+        if me == other {
+            return Err(SocialError::SelfTarget);
+        }
+        let (low, high) = if me < other { (me, other) } else { (other, me) };
+        let exists: Option<(Uuid,)> =
+            sqlx::query_as("SELECT id FROM players WHERE id = $1 AND world_id = $2")
+                .bind(other)
+                .bind(self.record().id)
+                .fetch_optional(self.pool())
+                .await?;
+        if exists.is_none() {
+            return Err(SocialError::PlayerNotFound);
+        }
+        let now = self.now();
+        sqlx::query(
+            "INSERT INTO dm_threads (world_id, player_low, player_high, requested_by, status, blocked_by, \
+                                     created_at, updated_at) \
+             VALUES ($1, $2, $3, $4, 'blocked', $4, $5, $5) \
+             ON CONFLICT (player_low, player_high) DO UPDATE \
+                SET status = 'blocked', blocked_by = $4, updated_at = $5",
+        )
+        .bind(self.record().id)
+        .bind(low)
+        .bind(high)
+        .bind(me)
+        .bind(now)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// Lift my block: the conversation becomes an open one again if it was accepted before, else a fresh start.
+    pub async fn unblock_dm(&self, player: PlayerId, other: Uuid) -> Result<(), SocialError> {
+        let me = player.as_uuid();
+        let (low, high) = if me < other { (me, other) } else { (other, me) };
+        sqlx::query(
+            "DELETE FROM dm_threads WHERE player_low = $1 AND player_high = $2 \
+             AND status = 'blocked' AND blocked_by = $3",
+        )
+        .bind(low)
+        .bind(high)
+        .bind(me)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// Note that `reader` has seen messages up to `last_id` in the conversation with `other`.
+    async fn mark_dm_read(
+        &self,
+        reader: Uuid,
+        other: Uuid,
+        last_id: i64,
+    ) -> Result<(), sqlx::Error> {
+        let (low, high) = if reader < other {
+            (reader, other)
+        } else {
+            (other, reader)
+        };
+        sqlx::query(
+            "UPDATE dm_threads SET \
+               low_read = CASE WHEN player_low = $3 THEN GREATEST(low_read, $4) ELSE low_read END, \
+               high_read = CASE WHEN player_high = $3 THEN GREATEST(high_read, $4) ELSE high_read END \
+             WHERE player_low = $1 AND player_high = $2",
+        )
+        .bind(low)
+        .bind(high)
+        .bind(reader)
+        .bind(last_id)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
 }

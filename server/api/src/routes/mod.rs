@@ -140,6 +140,10 @@ fn api_routes() -> Router<AppState> {
             get(social::messages).post(social::post_message),
         )
         .route("/chat/messages/{id}/report", post(social::report))
+        .route("/dm", get(social::dm_threads))
+        .route("/dm/{player}/accept", post(social::dm_accept))
+        .route("/dm/{player}/block", post(social::dm_block))
+        .route("/dm/{player}/unblock", post(social::dm_unblock))
         .route("/alliances", get(social::alliances))
         .route("/alliances/proposals", post(social::propose_alliance))
         .route(

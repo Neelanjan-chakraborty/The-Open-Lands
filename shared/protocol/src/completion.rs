@@ -119,8 +119,28 @@ pub struct VisibleSettlementDto {
     pub level: i32,
 }
 
+/// Who an owner in a vision answer is (for name tags and the player card).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlayerTagDto {
+    pub player_id: Uuid,
+    pub name: String,
+    pub title: String,
+    pub avatar: i16,
+    /// Their settlement level.
+    pub level: i32,
+    pub kingdom: Option<String>,
+    /// `ally`, `war` or `none`, as seen by the viewer.
+    pub relation: String,
+    /// Connected to the world right now.
+    #[serde(default)]
+    pub online: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VisionResponse {
+    /// The owners of everything listed below.
+    #[serde(default)]
+    pub players: Vec<PlayerTagDto>,
     /// Other players' buildings inside my own sight, and all of those of allies who share at the `full` level.
     #[serde(default)]
     pub buildings: Vec<VisibleBuildingDto>,

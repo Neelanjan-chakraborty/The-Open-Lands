@@ -325,6 +325,10 @@ fn social_status(error: &tol_world::SocialError) -> (StatusCode, &'static str) {
         E::ChatMuted => (StatusCode::FORBIDDEN, "CHAT_MUTED"),
         E::ChatForbidden => (StatusCode::FORBIDDEN, "CHAT_FORBIDDEN"),
         E::MessageNotFound => (StatusCode::NOT_FOUND, "MESSAGE_NOT_FOUND"),
+        E::DmAwaitingAccept => (StatusCode::CONFLICT, "DM_AWAITING_ACCEPT"),
+        E::DmBlocked => (StatusCode::FORBIDDEN, "DM_BLOCKED"),
+        E::DmYouBlocked => (StatusCode::CONFLICT, "DM_YOU_BLOCKED"),
+        E::DmNoRequest => (StatusCode::NOT_FOUND, "DM_NO_REQUEST"),
         E::AlreadyReported => (StatusCode::CONFLICT, "ALREADY_REPORTED"),
         E::Database(_) | E::Corrupt(_) => (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR"),
     }

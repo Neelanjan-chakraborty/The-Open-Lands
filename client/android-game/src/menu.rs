@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::{
     api::{Api, Command, Session},
-    hud::{HudRect, Icons, Scrollable},
+    hud::Icons,
     namescreen::NamePrompt,
     settings::{Settings, UiSize},
     textinput::{Charset, TextField, spawn_field},
@@ -62,7 +62,6 @@ pub enum MenuAction {
     Title(Option<usize>),
     Claim(usize),
     Size(UiSize),
-    ToggleMinimap,
     ToggleTapAgain,
     ReplayTutorial,
     ChangeName,
@@ -129,7 +128,6 @@ fn act(
     mut settings: ResMut<Settings>,
     mut tut: ResMut<Tutorial>,
     mut name: ResMut<NamePrompt>,
-    mut map: ResMut<crate::minimap::MapOpen>,
     fields: Query<&TextField>,
     mut share: ResMut<crate::share::Share>,
     mut google: ResMut<crate::google::Google>,
@@ -170,11 +168,6 @@ fn act(
         }
         MenuAction::Size(size) => {
             settings.ui_size = size;
-            settings.save();
-        }
-        MenuAction::ToggleMinimap => {
-            settings.minimap_open = !settings.minimap_open;
-            map.0 = settings.minimap_open;
             settings.save();
         }
         MenuAction::ToggleTapAgain => {
@@ -679,16 +672,6 @@ fn settings_tab(p: &mut ChildSpawnerCommands, session: &Session, settings: &Sett
     .with_children(|row| {
         button(
             row,
-            MenuAction::ToggleMinimap,
-            &format!(
-                "Minimap starts open: {}",
-                if settings.minimap_open { "On" } else { "Off" }
-            ),
-            true,
-            None,
-        );
-        button(
-            row,
             MenuAction::ToggleTapAgain,
             &format!(
                 "Tap again to place: {}",
@@ -855,103 +838,63 @@ fn rebuild(
     };
     let mut bio = None;
     let mut menu_ref = std::mem::take(&mut *menu);
-    commands
-        .spawn((
-            MenuRoot,
-            HudRect,
-            Tappable {
-                action: Action::Noop,
-                enabled: true,
-            },
-            GlobalZIndex(800),
-            Node {
-                position_type: PositionType::Absolute,
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
+    let card_id = crate::cards::spawn_card(&mut commands, MenuRoot, Action::DismissCard, 760.0);
+    commands.entity(card_id).with_children(|card| {
+        // tabs and Close
+        card.spawn(Node {
+            column_gap: Val::Px(6.0),
+            justify_content: JustifyContent::SpaceBetween,
+            align_items: AlignItems::Center,
+            ..default()
+        })
+        .with_children(|bar| {
+            bar.spawn(Node {
+                column_gap: Val::Px(6.0),
+                flex_wrap: FlexWrap::Wrap,
                 ..default()
-            },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6)),
-        ))
-        .with_children(|root| {
-            root.spawn((
-                theme::panel(),
-                Tappable {
-                    action: Action::Noop,
-                    enabled: true,
-                },
-                Node {
-                    width: Val::Px(780.0),
-                    max_width: Val::Percent(94.0),
-                    height: Val::Percent(90.0),
-                    padding: UiRect::axes(Val::Px(26.0), Val::Px(24.0)),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(10.0),
-                    ..default()
-                },
-            ))
-            .with_children(|card| {
-                // tabs and Close
-                card.spawn(Node {
-                    column_gap: Val::Px(6.0),
-                    justify_content: JustifyContent::SpaceBetween,
-                    align_items: AlignItems::Center,
-                    ..default()
-                })
-                .with_children(|bar| {
-                    bar.spawn(Node {
-                        column_gap: Val::Px(6.0),
-                        flex_wrap: FlexWrap::Wrap,
-                        ..default()
-                    })
-                    .with_children(|tabs| {
-                        for t in [
-                            Tab::Profile,
-                            Tab::Achievements,
-                            Tab::Milestones,
-                            Tab::Settings,
-                        ] {
-                            button(
-                                tabs,
-                                MenuAction::Open(t),
-                                tab_name(t),
-                                true,
-                                (t == tab).then_some(Color::srgb(1.0, 0.85, 0.4)),
-                            );
-                        }
-                        if tab == Tab::Player {
-                            button(
-                                tabs,
-                                MenuAction::Open(Tab::Player),
-                                "Player",
-                                true,
-                                Some(Color::srgb(1.0, 0.85, 0.4)),
-                            );
-                        }
-                    });
-                    button(bar, MenuAction::Close, "Close", true, None);
-                });
-                card.spawn((
-                    Scrollable,
-                    ScrollPosition::default(),
-                    Node {
-                        flex_direction: FlexDirection::Column,
-                        flex_grow: 1.0,
-                        flex_basis: Val::Px(0.0),
-                        row_gap: Val::Px(10.0),
-                        overflow: Overflow::scroll_y(),
-                        ..default()
-                    },
-                ))
-                .with_children(|body| match tab {
-                    Tab::Profile => profile_tab(body, &session, &icons, &mut menu_ref, &mut bio),
-                    Tab::Player => player_tab(body, &session, &icons, &menu_ref),
-                    Tab::Achievements => achievements_tab(body, &session, "achievement"),
-                    Tab::Milestones => achievements_tab(body, &session, "milestone"),
-                    Tab::Settings => settings_tab(body, &session, &settings, &menu_ref),
-                });
+            })
+            .with_children(|tabs| {
+                for t in [
+                    Tab::Profile,
+                    Tab::Achievements,
+                    Tab::Milestones,
+                    Tab::Settings,
+                ] {
+                    button(
+                        tabs,
+                        MenuAction::Open(t),
+                        tab_name(t),
+                        true,
+                        (t == tab).then_some(Color::srgb(1.0, 0.85, 0.4)),
+                    );
+                }
+                if tab == Tab::Player {
+                    button(
+                        tabs,
+                        MenuAction::Open(Tab::Player),
+                        "Player",
+                        true,
+                        Some(Color::srgb(1.0, 0.85, 0.4)),
+                    );
+                }
             });
+            if tab == Tab::Profile {
+                // the profile editor holds typed text, so it keeps a small x (a stray tap outside would lose it)
+                button(bar, MenuAction::Close, "x", true, None);
+            }
         });
+        card.spawn(Node {
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(10.0),
+            ..default()
+        })
+        .with_children(|body| match tab {
+            Tab::Profile => profile_tab(body, &session, &icons, &mut menu_ref, &mut bio),
+            Tab::Player => player_tab(body, &session, &icons, &menu_ref),
+            Tab::Achievements => achievements_tab(body, &session, "achievement"),
+            Tab::Milestones => achievements_tab(body, &session, "milestone"),
+            Tab::Settings => settings_tab(body, &session, &settings, &menu_ref),
+        });
+    });
     *menu = menu_ref;
 }

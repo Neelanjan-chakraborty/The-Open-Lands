@@ -5,6 +5,7 @@
 //! development tools.
 
 pub mod combat;
+pub mod dm;
 pub mod economy;
 pub mod hex;
 pub mod names;

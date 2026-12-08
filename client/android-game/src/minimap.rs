@@ -21,7 +21,6 @@ use crate::{
     world::WorldMap,
 };
 
-const SIZE: f32 = 156.0;
 /// World rows painted per frame while the base map fills in.
 const ROWS_PER_FRAME: i32 = 8;
 const GOLD: [u8; 3] = [255, 205, 70];
@@ -41,6 +40,8 @@ struct MiniMap {
     painted_explored: u64,
     painted_rows: i32,
     dragging: bool,
+    /// The finger went down on the map: letting go closes the card.
+    dragged: bool,
 }
 
 /// Whether the map is unfolded; the button below it always shows.
@@ -48,7 +49,7 @@ struct MiniMap {
 pub struct MapOpen(pub bool);
 
 #[derive(Component)]
-struct MapFrame;
+struct MapCardRoot;
 #[derive(Component)]
 struct MapNode;
 #[derive(Component)]
@@ -58,21 +59,19 @@ pub struct MiniMapPlugin;
 
 impl Plugin for MiniMapPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(MapOpen(
-            std::env::var_os("TOL_MAP").is_some() || crate::settings::Settings::load().minimap_open,
-        ))
-        .add_systems(
-            Update,
-            (
-                setup
-                    .run_if(resource_exists::<WorldMap>)
-                    .run_if(not(resource_exists::<MiniMap>)),
-                (fill_base, paint, show_hide, drag, place_frame)
-                    .chain()
-                    .run_if(resource_exists::<MiniMap>),
-            )
-                .chain(),
-        );
+        app.insert_resource(MapOpen(std::env::var_os("TOL_MAP").is_some()))
+            .add_systems(
+                Update,
+                (
+                    setup
+                        .run_if(resource_exists::<WorldMap>)
+                        .run_if(not(resource_exists::<MiniMap>)),
+                    (fill_base, paint, map_card, drag, place_frame)
+                        .chain()
+                        .run_if(resource_exists::<MiniMap>),
+                )
+                    .chain(),
+            );
     }
 }
 
@@ -120,6 +119,7 @@ fn setup(
         painted_explored: u64::MAX,
         painted_rows: -1,
         dragging: false,
+        dragged: false,
     });
     commands
         .spawn((
@@ -128,48 +128,11 @@ fn setup(
                 position_type: PositionType::Absolute,
                 left: Val::Px(8.0),
                 bottom: Val::Px(8.0),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(4.0),
                 ..default()
             },
         ))
         .with_children(|root| {
-            // the folded-out map
-            root.spawn((
-                MapFrame,
-                Node {
-                    padding: UiRect::all(Val::Px(4.0)),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(2.0),
-                    ..default()
-                },
-                BackgroundColor(crate::ui::PANEL_BG),
-            ))
-            .with_children(|frame| {
-                frame
-                    .spawn((
-                        MapNode,
-                        ImageNode::new(handle),
-                        Node {
-                            width: Val::Px(SIZE),
-                            height: Val::Px(SIZE),
-                            overflow: Overflow::clip(),
-                            ..default()
-                        },
-                    ))
-                    .with_child((
-                        ViewFrame,
-                        Node {
-                            position_type: PositionType::Absolute,
-                            width: Val::Px(20.0),
-                            height: Val::Px(12.0),
-                            border: UiRect::all(Val::Px(1.5)),
-                            ..default()
-                        },
-                        BorderColor::all(Color::WHITE),
-                    ));
-            });
-            // the buttons: fold the map in and out, and fly home
+            // the buttons: open the map card, and fly home
             root.spawn(Node {
                 column_gap: Val::Px(4.0),
                 ..default()
@@ -196,14 +159,79 @@ fn setup(
         });
 }
 
-/// Fold the map in or out.
-fn show_hide(open: Res<MapOpen>, mut frame: Query<&mut Node, With<MapFrame>>) {
-    if let Ok(mut node) = frame.single_mut() {
-        let want = if open.0 { Display::Flex } else { Display::None };
-        if node.display != want {
-            node.display = want;
-        }
+/// The map card: opens with the map button, shows the world (fog, outlines) with a frame for what the camera sees.
+/// Press or drag on the map to fly the camera there; letting go closes the card.
+fn map_card(
+    mut commands: Commands,
+    open: Res<MapOpen>,
+    map: Res<MiniMap>,
+    icons: Res<Icons>,
+    roots: Query<Entity, With<MapCardRoot>>,
+    mut shown: Local<bool>,
+) {
+    if open.0 == *shown {
+        return;
     }
+    *shown = open.0;
+    for e in &roots {
+        commands.entity(e).despawn();
+    }
+    if !open.0 {
+        return;
+    }
+    let card = crate::cards::spawn_card(&mut commands, MapCardRoot, Action::DismissCard, 0.0);
+    commands.entity(card).with_children(|card| {
+        card.spawn(Node {
+            justify_content: JustifyContent::SpaceBetween,
+            align_items: AlignItems::Center,
+            ..default()
+        })
+        .with_children(|bar| {
+            bar.spawn((
+                Text::new("World map"),
+                TextFont::from_font_size(19.0),
+                TextColor(Color::srgb(0.93, 0.74, 0.30)),
+            ));
+            bar.spawn((
+                Tappable {
+                    action: Action::MapHome,
+                    enabled: true,
+                },
+                Node {
+                    width: Val::Px(44.0),
+                    height: Val::Px(44.0),
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    ..default()
+                },
+                crate::theme::button(true),
+            ))
+            .with_child(icons.node("ui", "home"));
+        });
+        card.spawn((
+            MapNode,
+            ImageNode::new(map.image.clone()),
+            Node {
+                // a square that fits the screen's height
+                width: Val::Vh(54.0),
+                height: Val::Vh(54.0),
+                align_self: AlignSelf::Center,
+                overflow: Overflow::clip(),
+                ..default()
+            },
+        ))
+        .with_child((
+            ViewFrame,
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(8.0),
+                height: Val::Percent(5.0),
+                border: UiRect::all(Val::Px(1.5)),
+                ..default()
+            },
+            BorderColor::all(Color::WHITE),
+        ));
+    });
 }
 
 /// Paint the terrain colours a few rows per frame, so the start-up never stalls.
@@ -321,6 +349,7 @@ fn node_rect(node: &ComputedNode, transform: &UiGlobalTransform) -> (Vec2, Vec2)
 #[allow(clippy::too_many_arguments)]
 fn drag(
     mut map: ResMut<MiniMap>,
+    mut open: ResMut<MapOpen>,
     mouse: Res<ButtonInput<MouseButton>>,
     touches: Res<Touches>,
     window: Query<&Window, With<PrimaryWindow>>,
@@ -342,6 +371,13 @@ fn drag(
     let started =
         mouse.just_pressed(MouseButton::Left) || touches.iter_just_pressed().next().is_some();
     let held = mouse.pressed(MouseButton::Left) || touch.is_some();
+    // letting go after pressing on the map closes the card
+    if map.dragged && !held {
+        map.dragged = false;
+        map.dragging = false;
+        open.0 = false;
+        return;
+    }
     let Some(pos) = pos else {
         map.dragging = false;
         return;
@@ -356,6 +392,7 @@ fn drag(
     let inside = frac.x >= 0.0 && frac.x <= 1.0 && frac.y >= 0.0 && frac.y <= 1.0;
     if started {
         map.dragging = inside;
+        map.dragged = inside;
     }
     if !held {
         map.dragging = false;
@@ -398,10 +435,14 @@ fn place_frame(
     );
     let tile = hex::pixel_to_hex(cam.translation.x, cam.translation.y / GROUND_Y, HEX_SIZE);
     let (col, row) = hex::to_offset(tile);
-    let to_px = SIZE / map.width as f32;
-    let (w, h) = ((vw * to_px).clamp(6.0, SIZE), (vh * to_px).clamp(4.0, SIZE));
-    node.width = Val::Px(w);
-    node.height = Val::Px(h);
-    node.left = Val::Px((col as f32 * to_px - w / 2.0).clamp(0.0, SIZE - w));
-    node.top = Val::Px(((map.height - 1 - row) as f32 * to_px - h / 2.0).clamp(0.0, SIZE - h));
+    let (fw, fh) = (
+        (vw / map.width as f32 * 100.0).clamp(4.0, 100.0),
+        (vh / map.height as f32 * 100.0).clamp(3.0, 100.0),
+    );
+    let x = col as f32 / map.width as f32 * 100.0;
+    let y = (map.height - 1 - row) as f32 / map.height as f32 * 100.0;
+    node.width = Val::Percent(fw);
+    node.height = Val::Percent(fh);
+    node.left = Val::Percent((x - fw / 2.0).clamp(0.0, 100.0 - fw));
+    node.top = Val::Percent((y - fh / 2.0).clamp(0.0, 100.0 - fh));
 }

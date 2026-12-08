@@ -24,6 +24,8 @@ type Report = (Instant, Vec<CrewMarkDto>);
 
 struct Inner {
     crews: Mutex<HashMap<Uuid, Report>>,
+    /// Players with a world socket open (a count, so a quick reconnect does not flicker).
+    online: Mutex<HashMap<Uuid, u32>>,
     /// Bumped whenever the set of builders changes.
     version: AtomicU64,
     dirty: broadcast::Sender<()>,
@@ -39,6 +41,7 @@ impl Default for Presence {
         Self {
             inner: Arc::new(Inner {
                 crews: Mutex::new(HashMap::new()),
+                online: Mutex::new(HashMap::new()),
                 version: AtomicU64::new(0),
                 dirty: broadcast::channel(16).0,
             }),
@@ -65,6 +68,34 @@ impl Presence {
         if changed {
             self.inner.version.fetch_add(1, Ordering::Release);
         }
+    }
+
+    /// A world socket opened for `player`.
+    pub fn connect(&self, player: Uuid) {
+        if let Ok(mut online) = self.inner.online.lock() {
+            *online.entry(player).or_default() += 1;
+        }
+    }
+
+    /// A world socket closed: the player is gone from the map, and offline once their last socket is.
+    pub fn disconnect(&self, player: Uuid) {
+        if let Ok(mut online) = self.inner.online.lock()
+            && let Some(count) = online.get_mut(&player)
+        {
+            *count -= 1;
+            if *count == 0 {
+                online.remove(&player);
+            }
+        }
+        self.remove(player);
+    }
+
+    #[must_use]
+    pub fn is_online(&self, player: Uuid) -> bool {
+        self.inner
+            .online
+            .lock()
+            .is_ok_and(|online| online.contains_key(&player))
     }
 
     pub fn remove(&self, player: Uuid) {

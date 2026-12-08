@@ -84,8 +84,22 @@ pub struct VisibleSettlement {
     pub level: i32,
 }
 
+/// Who an owner seen in a vision answer is: for the name tags and the player card.
+#[derive(Debug, Clone)]
+pub struct PlayerTag {
+    pub player: Uuid,
+    pub name: String,
+    pub title: String,
+    pub avatar: i16,
+    pub level: i32,
+    pub kingdom: Option<String>,
+    /// `ally`, `war` or `none`, as seen by the viewer.
+    pub relation: &'static str,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct VisionView {
+    pub players: Vec<PlayerTag>,
     pub buildings: Vec<VisibleBuilding>,
     pub settlements: Vec<VisibleSettlement>,
     pub tiles: Vec<VisibleTile>,
@@ -167,6 +181,68 @@ impl WorldService {
     }
 
     /// Partners that currently share vision with `viewer`, with the level.
+    /// The owners that appear in `view` (other than the viewer): name, title, avatar, settlement level, kingdom,
+    /// and whether they are an ally or at war with the viewer.
+    async fn player_tags(
+        &self,
+        tx: &mut Transaction<'static, Postgres>,
+        viewer: Uuid,
+        view: &VisionView,
+    ) -> Result<Vec<PlayerTag>, sqlx::Error> {
+        let mut ids: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
+        ids.extend(view.settlements.iter().map(|s| s.owner));
+        ids.extend(view.buildings.iter().map(|b| b.owner));
+        ids.extend(view.armies.iter().map(|a| a.player_id));
+        ids.extend(view.tiles.iter().filter_map(|t| t.owner));
+        ids.remove(&viewer);
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<Uuid> = ids.into_iter().collect();
+        let now = self.now();
+        let rows: Vec<(Uuid, String, String, i16, i32, Option<String>, bool, bool)> =
+            sqlx::query_as(
+                "SELECT p.id, p.display_name, p.title, p.avatar, COALESCE(s.level, 1), k.name, \
+                    EXISTS (SELECT 1 FROM alliances al WHERE al.status = 'active' \
+                              AND al.formed_at <= $3 AND $3 < al.ends_at \
+                              AND ((al.a_player_id = p.id AND al.b_player_id = $2) \
+                                OR (al.b_player_id = p.id AND al.a_player_id = $2))), \
+                    EXISTS (SELECT 1 FROM wars w WHERE w.ended_early_at IS NULL AND w.ends_at > $3 \
+                              AND ((w.declarer_player_id = p.id AND w.target_player_id = $2) \
+                                OR (w.target_player_id = p.id AND w.declarer_player_id = $2))) \
+             FROM players p \
+             LEFT JOIN settlements s ON s.player_id = p.id \
+             LEFT JOIN kingdom_members km ON km.player_id = p.id \
+             LEFT JOIN kingdoms k ON k.id = km.kingdom_id AND k.status = 'active' \
+             WHERE p.id = ANY($1)",
+            )
+            .bind(&ids)
+            .bind(viewer)
+            .bind(now)
+            .fetch_all(&mut **tx)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(player, name, title, avatar, level, kingdom, ally, war)| PlayerTag {
+                    player,
+                    name,
+                    title,
+                    avatar,
+                    level,
+                    kingdom,
+                    relation: if war {
+                        "war"
+                    } else if ally {
+                        "ally"
+                    } else {
+                        "none"
+                    },
+                },
+            )
+            .collect())
+    }
+
     async fn sharing_partners(
         &self,
         tx: &mut Transaction<'static, Postgres>,
@@ -513,6 +589,10 @@ impl WorldService {
                 shared_by: (by != viewer).then_some(by),
             });
         }
+        view.players = self
+            .player_tags(&mut tx, viewer, &view)
+            .await
+            .map_err(AllyError::from)?;
         tx.commit().await?;
         Ok(view)
     }

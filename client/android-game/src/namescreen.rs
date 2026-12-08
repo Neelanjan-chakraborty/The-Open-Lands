@@ -206,7 +206,7 @@ fn drive(
     mut focus: ResMut<Focus>,
     mut field: Query<(&mut TextField, &mut Edited), With<NameField>>,
     mut note: Query<(&mut Text, &mut TextColor), With<NoteText>>,
-    mut confirm: Query<(&mut Tappable, &mut ImageNode), With<ConfirmButton>>,
+    mut confirm: Query<(&mut Tappable, &mut theme::Skin), With<ConfirmButton>>,
     suggestions: Query<Entity, With<SuggestRow>>,
     mut state: Local<(String, f32, String, bool)>,
 ) {

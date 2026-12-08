@@ -118,3 +118,25 @@ mod tests {
         assert!(serde_json::from_str::<ChatChannelDto>(r#"{"type":"secret"}"#).is_err());
     }
 }
+
+/// One direct-message conversation, as the reader sees it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DmThreadDto {
+    pub player_id: Uuid,
+    pub name: String,
+    pub avatar: i16,
+    /// `pending`, `accepted` or `blocked`.
+    pub status: String,
+    /// I started the conversation (a pending one waits for them to answer).
+    pub started_by_me: bool,
+    pub blocked_by_me: bool,
+    pub last_body: Option<String>,
+    pub last_at: Option<DateTime<Utc>>,
+    /// Messages from them that I have not read.
+    pub unread: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DmThreadsResponse {
+    pub threads: Vec<DmThreadDto>,
+}

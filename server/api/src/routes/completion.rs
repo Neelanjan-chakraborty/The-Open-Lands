@@ -40,7 +40,22 @@ pub async fn vision(
             query.tiles.unwrap_or(true),
         )
         .await?;
+    let players = view
+        .players
+        .iter()
+        .map(|p| tol_protocol::PlayerTagDto {
+            player_id: p.player,
+            name: p.name.clone(),
+            title: p.title.clone(),
+            avatar: p.avatar,
+            level: p.level,
+            kingdom: p.kingdom.clone(),
+            relation: p.relation.to_owned(),
+            online: state.presence.is_online(p.player),
+        })
+        .collect();
     Ok(Json(VisionResponse {
+        players,
         buildings: view
             .buildings
             .into_iter()

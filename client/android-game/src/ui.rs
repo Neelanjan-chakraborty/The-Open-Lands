@@ -136,6 +136,8 @@ pub(crate) enum Action {
     ToggleMap,
     /// Fly the camera back to the capital.
     MapHome,
+    /// Tap outside a card (or Back): put away whatever card is open.
+    DismissCard,
     /// Open or close a drawer of the left sidebar.
     Sidebar(crate::sidebar::Tab),
     ChatTab(crate::sidebar::ChatTab),
@@ -194,6 +196,7 @@ impl Plugin for UiPlugin {
                     hide_depleted,
                     dev_prop_hook,
                     rebuild_panel,
+                    exclusive_cards,
                     draw_overlays,
                     dev_hooks,
                     dev_army_hooks,
@@ -244,6 +247,19 @@ struct Modes<'w> {
     pan: ResMut<'w, crate::workers::PanTo>,
     menu: ResMut<'w, BuildMenu>,
     sel_prop: ResMut<'w, SelectedProp>,
+}
+
+impl Modes<'_> {
+    /// Put away every card (the selection card is closed by the caller, which owns `Selected`).
+    fn close_cards(&mut self) {
+        self.sidebar.open = None;
+        self.map.0 = false;
+        self.menu.0 = false;
+        self.menu_ui.tab = None;
+        self.menu_ui.click = None;
+        self.sel_prop.0 = None;
+        self.crew.select(None);
+    }
 }
 
 /// Taps select tiles; presses that begin on the interface block the camera.
@@ -400,7 +416,12 @@ fn pointer(
                         (Action::NameSuggest(i), _) => {
                             modes.name.click = Some(crate::namescreen::Click::Suggest(i));
                         }
+                        (Action::DismissCard, _) => {
+                            modes.close_cards();
+                            selected.0 = None;
+                        }
                         (Action::MapHome, _) => {
+                            modes.map.0 = false;
                             if let Some(home) = modes.session.state.home {
                                 modes.pan.0 = Some(crate::world::tile_pos(home));
                             }
@@ -898,7 +919,11 @@ pub(crate) fn button(
 }
 
 /// The empty right-hand panel that every tile, building and army view fills in.
-fn spawn_panel_root(commands: &mut Commands) -> Entity {
+fn spawn_panel_root(commands: &mut Commands, modal: bool) -> Entity {
+    if modal {
+        // an ordinary view of a tile or building is a card in the middle of the screen
+        return crate::cards::spawn_card(commands, PanelRoot, Action::DismissCard, 400.0);
+    }
     commands
         .spawn((
             PanelRoot,
@@ -920,6 +945,64 @@ fn spawn_panel_root(commands: &mut Commands) -> Entity {
             crate::theme::panel(),
         ))
         .id()
+}
+
+/// Only one card is open at a time: when a second one opens, the older ones are put away. The Back key puts
+/// away whatever is open.
+#[allow(clippy::too_many_arguments)]
+fn exclusive_cards(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut build: ResMut<BuildMenu>,
+    mut selected: ResMut<Selected>,
+    mut sel_prop: ResMut<SelectedProp>,
+    mut sidebar: ResMut<crate::sidebar::Sidebar>,
+    mut map: ResMut<crate::minimap::MapOpen>,
+    mut menu: ResMut<crate::menu::Menu>,
+    placing: Res<Placing>,
+    marching: Res<Marching>,
+    moving: Res<Moving>,
+    mut was: Local<[bool; 5]>,
+) {
+    // menu, drawer, map, build shop, tile or building view
+    let tile_card =
+        selected.0.is_some() && placing.0.is_none() && marching.0.is_none() && moving.0.is_none();
+    let now = [
+        menu.tab.is_some(),
+        sidebar.open.is_some(),
+        map.0,
+        build.0,
+        tile_card,
+    ];
+    let mut close = [false; 5];
+    if keys.just_pressed(KeyCode::Escape) || keys.just_pressed(KeyCode::BrowserBack) {
+        close = now;
+    } else if now.iter().filter(|o| **o).count() > 1 {
+        // the one that just opened stays
+        let keep = (0..5).find(|i| now[*i] && !was[*i]).unwrap_or(0);
+        for i in 0..5 {
+            close[i] = now[i] && i != keep;
+        }
+    }
+    if close[0] {
+        menu.tab = None;
+        menu.click = None;
+    }
+    if close[1] {
+        sidebar.open = None;
+    }
+    if close[2] {
+        map.0 = false;
+    }
+    if close[3] {
+        build.0 = false;
+    }
+    if close[4] {
+        selected.0 = None;
+        sel_prop.0 = None;
+    }
+    for i in 0..5 {
+        was[i] = now[i] && !close[i];
+    }
 }
 
 /// What the panel was last built for: the selected tile, the building being placed, the data revision.
@@ -987,7 +1070,7 @@ fn rebuild_panel(
     }
     if selected.0.is_none() && placing.0.is_some() {
         let config = EconomyConfig::default();
-        let root = spawn_panel_root(&mut commands);
+        let root = spawn_panel_root(&mut commands, false);
         commands.entity(root).with_children(|p| {
             if let Some(kind) = placing.0 {
                 text_line(p, format!("Placing a {}", kind_name(kind)), 16.0, INK);
@@ -1002,7 +1085,8 @@ fn rebuild_panel(
     if selected.0.is_none()
         && let Some(m) = crew.selected.and_then(|id| crew.member(id))
     {
-        let root = spawn_panel_root(&mut commands);
+        // a picked builder takes the map's taps as orders, so its card stays small, in the corner
+        let root = spawn_panel_root(&mut commands, false);
         commands.entity(root).with_children(|p| {
             text_line(p, format!("Builder {}", m.id), 16.0, INK);
             text_line(p, format!("HP {}  -  {}", m.hp, m.label()), 14.0, DIM);
@@ -1026,7 +1110,8 @@ fn rebuild_panel(
     let mine = s.territory.contains(&(q, r));
     let here = what_is_at(s, (q, r));
     let config = EconomyConfig::default();
-    let root = spawn_panel_root(&mut commands);
+    // placing and marching need the map in view: their panel stays small, in the corner
+    let root = spawn_panel_root(&mut commands, marching.0.is_none() && placing.0.is_none());
     commands.entity(root).with_children(|p| {
         text_line(
             p,
