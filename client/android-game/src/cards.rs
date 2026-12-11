@@ -143,24 +143,23 @@ pub fn spawn_card(
 /// Spawn one gleam: a strip laid over a frame side, clipped hard to the strip, holding a glow that slides along it.
 fn spawn_gleam(parent: &mut ChildSpawnerCommands, mut strip: Node, horizontal: bool, offset: f32) {
     strip.overflow = Overflow::clip();
-    parent
-        .spawn((theme::Shine::new(offset, horizontal), strip))
-        .with_child((
-            ImageNode {
-                image: theme::shine_image(),
-                color: Color::srgba(1.0, 0.92, 0.66, 0.0),
-                image_mode: NodeImageMode::Stretch,
-                visual_box: VisualBox::BorderBox,
-                ..default()
-            },
-            UiTransform::default(),
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(0.0),
-                top: Val::Px(0.0),
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                ..default()
-            },
-        ));
+    parent.spawn(strip).with_child((
+        theme::Shine::new(offset, horizontal),
+        ImageNode {
+            image: theme::shine_image(),
+            color: Color::srgba(1.0, 0.92, 0.66, 0.0),
+            image_mode: NodeImageMode::Stretch,
+            visual_box: VisualBox::BorderBox,
+            ..default()
+        },
+        UiTransform::default(),
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(0.0),
+            top: Val::Px(0.0),
+            width: Val::Percent(100.0),
+            height: Val::Percent(100.0),
+            ..default()
+        },
+    ));
 }

@@ -10,6 +10,8 @@ pub struct AppConfig {
     pub database_url: String,
     pub jwt_secret: String,
     pub jwt_ttl: Duration,
+    /// Lifetime of a refresh token (each refresh issues a new one).
+    pub refresh_ttl: Duration,
     pub world_name: String,
     pub world: WorldConfig,
     pub economy: EconomyConfig,
@@ -103,7 +105,10 @@ impl AppConfig {
             bind_addr,
             database_url,
             jwt_secret,
-            jwt_ttl: Duration::from_secs(parse_env("JWT_TTL_SECONDS", 7 * 24 * 60 * 60_i64)? as u64),
+            jwt_ttl: Duration::from_secs(parse_env("JWT_TTL_SECONDS", 60 * 60_i64)? as u64),
+            refresh_ttl: Duration::from_secs(
+                parse_env("REFRESH_TTL_SECONDS", 30 * 24 * 60 * 60_i64)? as u64,
+            ),
             world_name: env::var("WORLD_NAME").unwrap_or_else(|_| "The Open Lands".to_string()),
             world,
             economy,

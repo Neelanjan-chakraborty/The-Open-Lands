@@ -1,12 +1,12 @@
-use axum::{Json, extract::State};
+use axum::{Json, extract::State, http::StatusCode};
 use chrono::{DateTime, Utc};
 use sqlx::{FromRow, PgPool};
 use tol_model::{PlayerId, ResourceKind, UserId, WorldId};
-use tol_protocol::{AuthResponse, LoginRequest, PlayerProfile, RegisterRequest};
+use tol_protocol::{AuthResponse, LoginRequest, PlayerProfile, RefreshRequest, RegisterRequest};
 use uuid::Uuid;
 
 use crate::{
-    auth::{jwt, password},
+    auth::{jwt, password, refresh},
     error::{AppError, is_unique_violation},
     state::AppState,
 };
@@ -107,19 +107,7 @@ pub async fn register(
     transaction.commit().await.map_err(AppError::internal)?;
 
     let player = load_profile(&state.pool, PlayerId::from_uuid(player_id)).await?;
-    let (token, expires_at) = jwt::issue(
-        &state.config.jwt_secret,
-        user_id,
-        player_id,
-        state.config.jwt_ttl,
-    )
-    .map_err(AppError::internal)?;
-
-    Ok(Json(AuthResponse {
-        token,
-        expires_at,
-        player,
-    }))
+    Ok(Json(session(&state, user_id, player_id, player).await?))
 }
 
 pub async fn login(
@@ -164,19 +152,7 @@ pub async fn login(
     .map_err(AppError::internal)?;
 
     let player = load_profile(&state.pool, PlayerId::from_uuid(player_id.0)).await?;
-    let (token, expires_at) = jwt::issue(
-        &state.config.jwt_secret,
-        user.id,
-        player_id.0,
-        state.config.jwt_ttl,
-    )
-    .map_err(AppError::internal)?;
-
-    Ok(Json(AuthResponse {
-        token,
-        expires_at,
-        player,
-    }))
+    Ok(Json(session(&state, user.id, player_id.0, player).await?))
 }
 
 pub(crate) async fn load_profile(
@@ -232,4 +208,61 @@ impl ProfileRow {
             last_active_at: self.last_active_at,
         }
     }
+}
+
+/// A fresh access token plus a new refresh-token family.
+pub(crate) async fn session(
+    state: &AppState,
+    user_id: Uuid,
+    player_id: Uuid,
+    player: PlayerProfile,
+) -> Result<AuthResponse, AppError> {
+    let (token, expires_at) = jwt::issue(
+        &state.config.jwt_secret,
+        user_id,
+        player_id,
+        state.config.jwt_ttl,
+    )
+    .map_err(AppError::internal)?;
+    let refresh = refresh::issue(&state.pool, user_id, player_id, state.config.refresh_ttl).await?;
+    Ok(AuthResponse {
+        token,
+        expires_at,
+        player,
+        refresh_token: Some(refresh.token),
+        refresh_expires_at: Some(refresh.expires_at),
+    })
+}
+
+/// Exchange a refresh token for a new access token and a new refresh token.
+pub async fn refresh_session(
+    State(state): State<AppState>,
+    Json(request): Json<RefreshRequest>,
+) -> Result<Json<AuthResponse>, AppError> {
+    let rotated =
+        refresh::rotate(&state.pool, &request.refresh_token, state.config.refresh_ttl).await?;
+    let player = load_profile(&state.pool, PlayerId::from_uuid(rotated.player_id)).await?;
+    let (token, expires_at) = jwt::issue(
+        &state.config.jwt_secret,
+        rotated.user_id,
+        rotated.player_id,
+        state.config.jwt_ttl,
+    )
+    .map_err(AppError::internal)?;
+    Ok(Json(AuthResponse {
+        token,
+        expires_at,
+        player,
+        refresh_token: Some(rotated.issued.token),
+        refresh_expires_at: Some(rotated.issued.expires_at),
+    }))
+}
+
+/// Revoke a refresh token's family. Idempotent; an unknown token is not an error.
+pub async fn logout(
+    State(state): State<AppState>,
+    Json(request): Json<RefreshRequest>,
+) -> Result<StatusCode, AppError> {
+    refresh::revoke(&state.pool, &request.refresh_token).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

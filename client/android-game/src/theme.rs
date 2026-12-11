@@ -202,7 +202,7 @@ pub fn animate_shine(
     let dt = time.delta_secs();
     for (mut transform, mut image, mut shine) in &mut glints {
         shine.t += dt;
-        let period = 6.5;
+        let period = 7.5;
         let phase = (shine.t / period + shine.offset).fract();
         let sweep = (phase / 0.30).clamp(0.0, 1.0);
         let pos = -1.0 + 2.0 * sweep;
@@ -212,6 +212,6 @@ pub fn animate_shine(
             Val2::percent(0.0, pos * 100.0)
         };
         let envelope = (std::f32::consts::PI * sweep).sin().max(0.0);
-        image.color = Color::srgba(1.0, 0.92, 0.66, 0.5 * envelope);
+        image.color = Color::srgba(1.0, 0.97, 0.86, 0.9 * envelope);
     }
 }

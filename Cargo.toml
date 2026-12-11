@@ -73,10 +73,6 @@ dotenvy = "0.15.7"
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 
-# Pinned for the real-time battle phase. Bevy 0.20 <-> Lightyear 0.31.
-# Not enabled in Phase 1 because ordinary world interactions use REST/WebSockets.
-lightyear = "0.31.0"
-
 # Bevy and the texture baking are unusably slow unoptimised; keep our own code debuggable.
 [profile.dev]
 opt-level = 1

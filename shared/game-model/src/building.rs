@@ -107,6 +107,8 @@ pub enum QueueKind {
     Build,
     UpgradeBuilding,
     UpgradeSettlement,
+    /// Restore a damaged or ruined building to full output.
+    Repair,
 }
 
 impl QueueKind {
@@ -116,6 +118,7 @@ impl QueueKind {
             Self::Build => "build",
             Self::UpgradeBuilding => "upgrade_building",
             Self::UpgradeSettlement => "upgrade_settlement",
+            Self::Repair => "repair",
         }
     }
 
@@ -125,6 +128,7 @@ impl QueueKind {
             "build" => Some(Self::Build),
             "upgrade_building" => Some(Self::UpgradeBuilding),
             "upgrade_settlement" => Some(Self::UpgradeSettlement),
+            "repair" => Some(Self::Repair),
             _ => None,
         }
     }
@@ -144,6 +148,9 @@ pub struct Building {
     pub culture: Option<String>,
     /// A captured or damaged building produces less until repaired.
     pub damaged: bool,
+    /// Left damaged too long: produces nothing and trains nothing until repaired.
+    #[serde(default)]
+    pub ruined: bool,
     pub captured_from: Option<PlayerId>,
     pub captured_at: Option<DateTime<Utc>>,
     /// The natural resource under the building and how rich it is (for extractors).

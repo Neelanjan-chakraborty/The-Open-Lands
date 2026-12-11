@@ -207,6 +207,13 @@ pub struct UnitDef {
     /// Army supply consumed per unit.
     pub supply: i64,
     pub upkeep_food_per_hour: i64,
+    /// Training time per unit in a level 1 building (a batch takes `batch_size` times this).
+    #[serde(default = "default_train_seconds_per_unit")]
+    pub train_seconds_per_unit: i64,
+}
+
+fn default_train_seconds_per_unit() -> i64 {
+    12
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -239,6 +246,14 @@ pub struct MilitaryConfig {
     pub sight_settlement: i32,
     pub sight_army: i32,
     pub sight_tile: i32,
+    /// Troops in one training batch; a batch is one slot in the training queue.
+    pub batch_size: i32,
+    /// Batches the central training queue holds at settlement level 1.
+    pub max_training_batches: i32,
+    /// Extra queue slots per settlement level above 1.
+    pub training_batches_per_level: i32,
+    /// Each building level above 1 trains this many percent faster (capped at 75).
+    pub training_level_speedup_percent: i64,
 }
 
 impl Default for MilitaryConfig {
@@ -259,6 +274,7 @@ impl Default for MilitaryConfig {
                     cost: cost(10, 10, 0, 15),
                     supply: 1,
                     upkeep_food_per_hour: 1,
+                    train_seconds_per_unit: 12,
                 },
                 UnitDef {
                     kind: UnitKind::Archer,
@@ -268,6 +284,7 @@ impl Default for MilitaryConfig {
                     cost: cost(10, 20, 0, 25),
                     supply: 1,
                     upkeep_food_per_hour: 1,
+                    train_seconds_per_unit: 18,
                 },
                 UnitDef {
                     kind: UnitKind::Cavalry,
@@ -277,6 +294,7 @@ impl Default for MilitaryConfig {
                     cost: cost(30, 0, 10, 60),
                     supply: 2,
                     upkeep_food_per_hour: 2,
+                    train_seconds_per_unit: 30,
                 },
             ],
             base_supply_cap: 12,
@@ -299,6 +317,10 @@ impl Default for MilitaryConfig {
             sight_settlement: 16,
             sight_army: 3,
             sight_tile: 1,
+            batch_size: 5,
+            max_training_batches: 4,
+            training_batches_per_level: 1,
+            training_level_speedup_percent: 10,
         }
     }
 }
@@ -307,6 +329,13 @@ impl MilitaryConfig {
     #[must_use]
     pub fn unit(&self, kind: UnitKind) -> Option<&UnitDef> {
         self.units.iter().find(|def| def.kind == kind)
+    }
+
+    /// Batches the central training queue may hold at `settlement_level`.
+    #[must_use]
+    pub fn training_slots(&self, settlement_level: i32) -> i64 {
+        i64::from(self.max_training_batches)
+            + i64::from(self.training_batches_per_level) * i64::from(settlement_level.max(1) - 1)
     }
 
     #[must_use]
@@ -325,6 +354,7 @@ impl MilitaryConfig {
                 || def.speed_percent <= 0
                 || def.supply <= 0
                 || def.upkeep_food_per_hour < 0
+                || def.train_seconds_per_unit < 0
                 || ResourceKind::ALL
                     .iter()
                     .any(|resource| def.cost.get(*resource) < 0)
@@ -351,6 +381,11 @@ impl MilitaryConfig {
             || self.sight_tile < 0
             || self.base_supply_cap < 0
             || self.supply_per_settlement_level < 0
+            || self.batch_size <= 0
+            || self.batch_size > self.max_recruit_per_order
+            || self.max_training_batches <= 0
+            || self.training_batches_per_level < 0
+            || !(0..=75).contains(&self.training_level_speedup_percent)
         {
             return invalid("military configuration has invalid values");
         }
@@ -438,7 +473,12 @@ pub struct TerritoryConfig {
     pub restitution_discount_percent: i64,
     /// Output of a damaged building, in percent.
     pub damaged_output_percent: i64,
+    /// Repairing a damaged building costs this share of its current level's cost.
     pub repair_cost_percent: i64,
+    /// A building left damaged this long falls into ruin.
+    pub ruin_after_hours: i64,
+    /// Repairing a ruined building costs this share of its current level's cost.
+    pub ruined_repair_cost_percent: i64,
     pub war_hours: i64,
     pub war_extended_hours: i64,
     pub war_extension_window_hours: i64,
@@ -483,6 +523,8 @@ impl Default for TerritoryConfig {
             restitution_discount_percent: 50,
             damaged_output_percent: 50,
             repair_cost_percent: 50,
+            ruin_after_hours: 48,
+            ruined_repair_cost_percent: 100,
             war_hours: 24,
             war_extended_hours: 48,
             war_extension_window_hours: 6,
@@ -520,6 +562,7 @@ impl TerritoryConfig {
             self.war_hours,
             self.war_extended_hours,
             self.restitution_hours,
+            self.ruin_after_hours,
             self.max_concurrent_wars,
             self.war_power_ratio_cap,
             i64::from(self.war_range),
@@ -532,6 +575,7 @@ impl TerritoryConfig {
             self.restitution_discount_percent,
             self.damaged_output_percent,
             self.repair_cost_percent,
+            self.ruined_repair_cost_percent,
             self.cession_max_percent,
             self.max_tribute_percent,
         ];
@@ -648,6 +692,13 @@ pub struct EconomyConfig {
     #[serde(default = "default_builders_per_level")]
     pub builders_per_level: usize,
     pub cancel_refund_percent: i64,
+    /// Each hour the population closes this share of the gap to its housing
+    /// cap, while food production is positive.
+    #[serde(default = "default_population_growth_percent")]
+    pub population_growth_percent_per_hour: i64,
+    /// While food has run out, this share of the population leaves each hour.
+    #[serde(default = "default_starvation_population_loss_percent")]
+    pub starvation_population_loss_percent_per_hour: i64,
     #[serde(default)]
     pub military: MilitaryConfig,
     #[serde(default)]
@@ -803,6 +854,9 @@ impl Default for EconomyConfig {
             max_queue_items: 2,
             builders_per_level: default_builders_per_level(),
             cancel_refund_percent: 50,
+            population_growth_percent_per_hour: default_population_growth_percent(),
+            starvation_population_loss_percent_per_hour:
+                default_starvation_population_loss_percent(),
             military: MilitaryConfig::default(),
             refuge: RefugeConfig::default(),
             territory: TerritoryConfig::default(),
@@ -813,6 +867,14 @@ impl Default for EconomyConfig {
 
 const fn default_builders_per_level() -> usize {
     1
+}
+
+const fn default_population_growth_percent() -> i64 {
+    20
+}
+
+const fn default_starvation_population_loss_percent() -> i64 {
+    5
 }
 
 impl EconomyConfig {
@@ -889,6 +951,13 @@ impl EconomyConfig {
         if self.max_queue_items == 0 {
             return Err(ConfigError::InvalidEconomy(
                 "max_queue_items must be positive".to_string(),
+            ));
+        }
+        if !(0..=100).contains(&self.population_growth_percent_per_hour)
+            || !(0..=100).contains(&self.starvation_population_loss_percent_per_hour)
+        {
+            return Err(ConfigError::InvalidEconomy(
+                "population percentages must be between 0 and 100".to_string(),
             ));
         }
         if !(0..=100).contains(&self.cancel_refund_percent) {

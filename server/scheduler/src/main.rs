@@ -64,6 +64,8 @@ struct TickStats {
     settlements: i64,
     pruned_events: u64,
     completed_players: usize,
+    trained_players: usize,
+    ruined_players: usize,
     resolved_arrivals: usize,
     sieges_completed: usize,
     kingdoms_collapsed: usize,
@@ -121,6 +123,8 @@ async fn main() -> anyhow::Result<()> {
             settlements = stats.settlements,
             pruned_events = stats.pruned_events,
             completed_players = stats.completed_players,
+            trained_players = stats.trained_players,
+            ruined_players = stats.ruined_players,
             resolved_arrivals = stats.resolved_arrivals,
             sieges_completed = stats.sieges_completed,
             kingdoms_collapsed = stats.kingdoms_collapsed,
@@ -151,6 +155,10 @@ async fn main() -> anyhow::Result<()> {
                         settlements = stats.settlements,
                         pruned_events = stats.pruned_events,
                         completed_players = stats.completed_players,
+                        trained_players = stats.trained_players,
+                        ruined_players = stats.ruined_players,
+            trained_players = stats.trained_players,
+            ruined_players = stats.ruined_players,
                         resolved_arrivals = stats.resolved_arrivals,
                         sieges_completed = stats.sieges_completed,
                         kingdoms_collapsed = stats.kingdoms_collapsed,
@@ -169,6 +177,8 @@ async fn main() -> anyhow::Result<()> {
             outbox_delivered = stats.outbox_delivered,
             outbox_failed = stats.outbox_failed,
             completed_players = stats.completed_players,
+            trained_players = stats.trained_players,
+            ruined_players = stats.ruined_players,
             resolved_arrivals = stats.resolved_arrivals,
             sieges_completed = stats.sieges_completed,
             kingdoms_collapsed = stats.kingdoms_collapsed,
@@ -242,6 +252,16 @@ async fn tick(
         .await
         .context("failed to complete due construction")?;
 
+    let trained_players = service
+        .complete_training_for_all(500)
+        .await
+        .context("failed to complete due training")?;
+
+    let ruined_players = service
+        .ruin_neglected_for_all(500)
+        .await
+        .context("failed to ruin neglected buildings")?;
+
     let resolved_arrivals = service
         .resolve_due_arrivals()
         .await
@@ -303,6 +323,8 @@ async fn tick(
         settlements,
         pruned_events,
         completed_players,
+        trained_players,
+        ruined_players,
         resolved_arrivals,
         sieges_completed,
         kingdoms_collapsed,

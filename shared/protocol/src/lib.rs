@@ -17,7 +17,7 @@ pub mod territory;
 pub mod world;
 pub mod world_state;
 
-pub use auth::{AuthResponse, LoginRequest, RegisterRequest};
+pub use auth::{AuthResponse, LoginRequest, RefreshRequest, RegisterRequest};
 pub use completion::{
     AdjustTributeRequest, CombatHistoryEntryDto, CombatHistoryResponse, CombatRankingResponse,
     CombatStatsResponse, DefenceGrantRequest, DefenceRequestBody, IntelDto, KingdomCombatResponse,
@@ -33,8 +33,9 @@ pub use economy::{
 };
 pub use error::{ApiError, ApiErrorBody, FieldError};
 pub use military::{
-    ArmiesResponse, ArmyDto, ArmyResponse, BattleDto, BattleRole, BattlesResponse, CoordDto,
-    DisbandResponse, MoveArmyRequest, MoveArmyResponse, RecruitRequest, ReinforceRequest,
+    ArmiesResponse, ArmyDto, BattleDto, BattleRole, BattlesResponse, CoordDto, DisbandResponse,
+    MergeArmyRequest, MoveArmyRequest, MoveArmyResponse, TrainRequest, TrainingBatchDto,
+    TrainingResponse,
 };
 pub use player::PlayerProfile;
 pub use social::{

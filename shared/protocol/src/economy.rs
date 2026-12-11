@@ -17,6 +17,9 @@ pub struct BuildingDto {
     pub culture: Option<String>,
     /// Produces less until repaired (set when a province changes hands).
     pub damaged: bool,
+    /// Left damaged too long: produces nothing until repaired.
+    #[serde(default)]
+    pub ruined: bool,
     pub captured_from: Option<PlayerId>,
     pub captured_at: Option<DateTime<Utc>>,
 }
@@ -33,6 +36,7 @@ impl From<Building> for BuildingDto {
             builder_player_id: building.builder_player_id,
             culture: building.culture,
             damaged: building.damaged,
+            ruined: building.ruined,
             captured_from: building.captured_from,
             captured_at: building.captured_at,
         }
@@ -78,9 +82,15 @@ pub struct ResourceAmountsDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PopulationDto {
+    /// Housing: the most people the settlement can hold.
     pub capacity: i64,
+    /// Workers employed by buildings.
     pub used: i64,
+    /// People who could take a new job (`current - used`).
     pub free: i64,
+    /// People living there now; grows toward `capacity` while food is positive.
+    #[serde(default)]
+    pub current: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -8,7 +8,10 @@
 //! The server address is `TOL_API_URL` (read at run time on the desktop, baked in at build time for a phone).
 //! `http://` is for development on a LAN; a release build refuses a cleartext address (see build.rs).
 
-use crate::netlive::{self, LiveShared};
+use crate::{
+    battle::{self, BattleShared},
+    netlive::{self, LiveShared},
+};
 use std::{
     collections::HashSet,
     io::Read,
@@ -21,11 +24,13 @@ use std::{
 use bevy::prelude::*;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tol_model::{ArmyId, BuildingKind, Troops};
+use tol_model::{ArmyId, BuildingKind, UnitKind};
 use tol_protocol::{
     auth::{AuthResponse, RegisterRequest},
     economy::{BuildRequest, CollectResponse, ConstructionResponse, EconomySnapshotResponse},
-    military::{ArmiesResponse, ArmyDto, ArmyResponse, MoveArmyRequest, RecruitRequest},
+    military::{
+        ArmiesResponse, ArmyDto, MergeArmyRequest, MoveArmyRequest, TrainRequest, TrainingResponse,
+    },
     territory::{
         ClaimTileRequest, ClaimTileResponse, FoundSettlementRequest, FoundSettlementResponse,
         SettlementDto, TerritoryResponse,
@@ -149,9 +154,23 @@ pub enum Command {
         r: i32,
         prop: u8,
     },
-    /// Train a new army at the town hall.
-    Recruit {
-        troops: Troops,
+    /// Queue training batches of one unit kind (each becomes an army beside its building).
+    Train {
+        kind: UnitKind,
+        batches: i32,
+    },
+    /// Take a batch out of the training queue (refunded).
+    CancelTraining {
+        id: uuid::Uuid,
+    },
+    /// Fold one idle army into another on the same tile.
+    Merge {
+        from: ArmyId,
+        into: ArmyId,
+    },
+    /// Repair a damaged or ruined building (takes a builder).
+    Repair {
+        id: uuid::Uuid,
     },
     /// Send an idle army to a tile.
     March {
@@ -205,6 +224,8 @@ pub struct ApiState {
     pub economy: Option<EconomySnapshotResponse>,
     /// My armies.
     pub armies: Vec<ArmyDto>,
+    /// The central training queue (batches, oldest first) and its size.
+    pub training: Option<TrainingResponse>,
     /// What I can see of other players (their land, armies and any buildings allies share).
     pub vision: Option<tol_protocol::VisionResponse>,
     /// Worn ground (desire paths): tiles that marching armies keep crossing, with their wear.
@@ -277,9 +298,45 @@ pub struct Api {
     shared: Arc<Mutex<ApiState>>,
     tx: Mutex<mpsc::Sender<Command>>,
     live: Arc<Mutex<LiveShared>>,
+    battle: Arc<Mutex<BattleShared>>,
 }
 
 impl Api {
+    /// The live battle, if it changed since `seen`.
+    pub fn battle_view(&self, seen: &mut u64) -> Option<crate::battle::BattleView> {
+        let b = self.battle.lock().ok()?;
+        if b.seq == *seen {
+            return None;
+        }
+        *seen = b.seq;
+        Some(b.view())
+    }
+
+    /// Send an order to one of my squads in the live battle.
+    pub fn battle_order(&self, squad: tol_model::UnitKind, action: tol_core::realtime::Action) {
+        if let Ok(mut b) = self.battle.lock() {
+            b.outbox
+                .push(tol_protocol::LiveClientMessage { squad, action });
+        }
+    }
+
+    /// Put the battle card away.
+    pub fn battle_close(&self) {
+        if let Ok(mut b) = self.battle.lock() {
+            b.closed = true;
+            b.seq += 1;
+        }
+    }
+
+    /// Show a made-up battle (`TOL_BATTLE=1`).
+    pub fn battle_mock(&self, side: tol_core::realtime::Side, snapshot: tol_core::realtime::Snapshot) {
+        if let Ok(mut b) = self.battle.lock() {
+            b.battle = Some((uuid::Uuid::nil(), side));
+            b.snapshot = Some(snapshot);
+            b.seq += 1;
+        }
+    }
+
     /// My builders, for the world connection to report (it sends only when they differ from the last report).
     pub fn set_crew(&self, marks: Vec<tol_protocol::presence::CrewMarkDto>) {
         if let Ok(mut s) = self.live.lock()
@@ -319,6 +376,7 @@ impl Plugin for ApiPlugin {
             ..ApiState::default()
         }));
         let live = Arc::new(Mutex::new(LiveShared::default()));
+        let battle_state = Arc::new(Mutex::new(BattleShared::default()));
         let (tx, rx) = mpsc::channel();
         if std::env::var_os("TOL_OFFLINE").is_none() {
             let worker_state = shared.clone();
@@ -328,6 +386,12 @@ impl Plugin for ApiPlugin {
                 .spawn(move || run(&base_url(), &worker_state, &worker_live, &rx))
                 .expect("spawn the API thread");
             netlive::spawn(base_url(), live.clone(), tx.clone());
+            let token_source = live.clone();
+            battle::spawn(
+                base_url(),
+                move || token_source.lock().ok().and_then(|s| s.token.clone()),
+                battle_state.clone(),
+            );
         } else if let Ok(mut s) = shared.lock() {
             s.status = "offline".into();
         }
@@ -335,6 +399,7 @@ impl Plugin for ApiPlugin {
             shared,
             tx: Mutex::new(tx),
             live,
+            battle: battle_state,
         })
         .init_resource::<Session>()
         .add_systems(PreUpdate, sync_session);
@@ -373,6 +438,9 @@ struct Guest {
     token: Option<String>,
     #[serde(default)]
     expires: i64,
+    /// Single-use refresh token: exchanged for a new access token without the password.
+    #[serde(default)]
+    refresh: Option<String>,
 }
 
 fn guest_path() -> PathBuf {
@@ -435,6 +503,7 @@ fn guest() -> Guest {
         password: random_hex(16),
         token: None,
         expires: 0,
+        refresh: None,
     };
     save_guest(&g);
     g
@@ -530,25 +599,32 @@ fn sign_in(http: &mut Http, shared: &Arc<Mutex<ApiState>>) -> Result<(), Failure
     set(shared, |s| {
         s.status = format!("signing in as {}", g.username)
     });
+    // A refresh token first (no password on the wire); a refused one falls back to the password.
+    let refreshed: Option<AuthResponse> = g.refresh.take().and_then(|refresh_token| {
+        let body = serde_json::to_value(tol_protocol::RefreshRequest { refresh_token }).ok()?;
+        http.call("POST", "/auth/refresh", Some(body)).ok()
+    });
     let login = json!({ "username": g.username, "password": g.password });
-    let auth: AuthResponse = match http.call("POST", "/auth/login", Some(login)) {
-        Ok(a) => a,
-        Err(f) if f.status == 401 => {
-            let register = RegisterRequest {
-                username: g.username.clone(),
-                password: g.password.clone(),
-                civilization: None,
-            };
-            http.call(
-                "POST",
-                "/auth/register",
-                Some(serde_json::to_value(register).map_err(Failure::net)?),
-            )?
-        }
-        Err(f) => return Err(f),
-    };
+    let auth: AuthResponse =
+        match refreshed.map_or_else(|| http.call("POST", "/auth/login", Some(login)), Ok) {
+            Ok(a) => a,
+            Err(f) if f.status == 401 => {
+                let register = RegisterRequest {
+                    username: g.username.clone(),
+                    password: g.password.clone(),
+                    civilization: None,
+                };
+                http.call(
+                    "POST",
+                    "/auth/register",
+                    Some(serde_json::to_value(register).map_err(Failure::net)?),
+                )?
+            }
+            Err(f) => return Err(f),
+        };
     g.token = Some(auth.token.clone());
     g.expires = auth.expires_at.timestamp();
+    g.refresh = auth.refresh_token.clone();
     save_guest(&g);
     http.token = Some(auth.token);
     set(shared, |s| {
@@ -659,12 +735,27 @@ fn refresh(http: &Http, shared: &Arc<Mutex<ApiState>>, full: bool) -> Result<(),
             s.territory = territory.tiles.iter().map(|t| (t.q, t.r)).collect();
         });
     }
+    // The live mirror's link (only when the server runs one): asked for again before it lapses, and at most
+    // every five minutes (a server without a mirror refuses every time).
+    static LINK_ASKED: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    if crate::live::link_expires().is_none_or(|at| at < unix_now() + 600)
+        && LINK_ASKED.load(std::sync::atomic::Ordering::Relaxed) < unix_now() - 300
+        && {
+            LINK_ASKED.store(unix_now(), std::sync::atomic::Ordering::Relaxed);
+            true
+        }
+        && let Ok(link) =
+            http.call::<tol_protocol::MirrorLinkResponse>("POST", "/mirror/link", None)
+    {
+        crate::live::offer_link(&link);
+    }
     let profile: Option<tol_protocol::profile::ProfileResponse> =
         http.call("GET", "/profile", None).ok();
     let google: Option<tol_protocol::profile::AuthConfigResponse> =
         http.call("GET", "/auth/config", None).ok();
     let economy: EconomySnapshotResponse = http.call("GET", "/economy", None)?;
     let armies: ArmiesResponse = http.call("GET", "/armies", None)?;
+    let training: Option<TrainingResponse> = http.call("GET", "/training", None).ok();
     let home = shared.lock().ok().and_then(|s| s.home);
     // Other players: what my sight reaches around the capital (a failure here never stops the game).
     let vision: Option<tol_protocol::VisionResponse> = home.and_then(|(q, r)| {
@@ -688,6 +779,7 @@ fn refresh(http: &Http, shared: &Arc<Mutex<ApiState>>, full: bool) -> Result<(),
         s.google_enabled = google.as_ref().is_some_and(|g| g.google);
         s.google_client_id = google.and_then(|g| g.google_client_id);
         s.armies = armies.armies;
+        s.training = training.or(s.training.take());
         s.vision = vision;
         s.social = social;
         s.status = "ready".into();
@@ -800,6 +892,7 @@ fn handle(http: &Http, shared: &Arc<Mutex<ApiState>>, command: Command) -> Resul
                 password: done.password,
                 token: Some(done.auth.token),
                 expires: done.auth.expires_at.timestamp(),
+                refresh: done.auth.refresh_token,
             });
             set(shared, |s| *s = ApiState::default());
             return Err(Failure {
@@ -1012,15 +1105,45 @@ fn handle(http: &Http, shared: &Arc<Mutex<ApiState>>, command: Command) -> Resul
                 ));
             });
         }
-        Command::Recruit { troops } => {
-            let body = serde_json::to_value(RecruitRequest { name: None, troops })
-                .map_err(Failure::net)?;
-            let done: ArmyResponse = http.call("POST", "/armies", Some(body))?;
+        Command::Train { kind, batches } => {
+            let body =
+                serde_json::to_value(TrainRequest { kind, batches }).map_err(Failure::net)?;
+            let done: TrainingResponse = http.call("POST", "/training", Some(body))?;
+            set(shared, |s| {
+                s.set_economy(done.economy.clone());
+                s.message = Some(format!(
+                    "Training {} {} ({} of {} batches queued)",
+                    batches * done.queue.last().map_or(0, |b| b.troops),
+                    kind.name(),
+                    done.queue.len(),
+                    done.slots
+                ));
+                s.training = Some(done);
+            });
+        }
+        Command::CancelTraining { id } => {
+            let done: TrainingResponse = http.call("DELETE", &format!("/training/{id}"), None)?;
+            set(shared, |s| {
+                s.set_economy(done.economy.clone());
+                s.training = Some(done);
+                s.message = Some("Training cancelled; its cost was refunded".into());
+            });
+        }
+        Command::Merge { from, into } => {
+            let body = serde_json::to_value(MergeArmyRequest { into }).map_err(Failure::net)?;
+            let done: MoveDone = http.call("POST", &format!("/armies/{from}/merge"), Some(body))?;
             let armies: ArmiesResponse = http.call("GET", "/armies", None)?;
             set(shared, |s| {
-                s.set_economy(done.economy);
                 s.armies = armies.armies;
-                s.message = Some(format!("Recruited {}", done.army.name));
+                s.message = Some(format!("Armies merged into {}", done.army.name));
+            });
+        }
+        Command::Repair { id } => {
+            let done: ConstructionResponse =
+                http.call("POST", &format!("/buildings/{id}/repair"), None)?;
+            set(shared, |s| {
+                s.set_economy(done.economy);
+                s.message = Some("Repairs started".into());
             });
         }
         Command::March { id, q, r } => {

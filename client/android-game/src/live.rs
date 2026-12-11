@@ -5,9 +5,11 @@
 //! to the Bevy world over a channel. Nothing here changes game state: intents
 //! still go to the REST API, and PostgreSQL stays authoritative.
 //!
-//! Dev builds bake the connection in at compile time (`TOL_LIVE_URL`,
-//! `TOL_LIVE_DB`, `TOL_LIVE_PLAYER`, `TOL_LIVE_EXPIRES`, `TOL_LIVE_MAC`); a
-//! production client would fetch a link from `POST /api/v1/mirror/link`.
+//! The link (mirror address, database and a signed player token) comes from
+//! `POST /api/v1/mirror/link` after sign-in (`offer_link`, called by the API
+//! thread, which asks again before it expires). Dev builds may still bake one in
+//! at compile time (`TOL_LIVE_URL`, `TOL_LIVE_DB`, `TOL_LIVE_PLAYER`,
+//! `TOL_LIVE_EXPIRES`, `TOL_LIVE_MAC`); a link from the server wins.
 
 use std::{
     sync::{
@@ -79,23 +81,48 @@ pub struct LiveState {
     shared: Option<Arc<Mutex<Snapshot>>>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct Config {
-    url: &'static str,
-    db: &'static str,
-    player: &'static str,
+    url: String,
+    db: String,
+    player: String,
     expires: i64,
-    mac: &'static str,
+    mac: String,
+}
+
+/// The link the server handed out (see `offer_link`).
+static LINK: Mutex<Option<Config>> = Mutex::new(None);
+
+/// A mirror link from `POST /mirror/link`; the connection picks it up on its next (re)connect.
+pub fn offer_link(link: &tol_protocol::MirrorLinkResponse) {
+    if let Ok(mut slot) = LINK.lock() {
+        *slot = Some(Config {
+            url: link.url.clone(),
+            db: link.database.clone(),
+            player: link.player_id.to_string(),
+            expires: link.expires_unix,
+            mac: link.mac.clone(),
+        });
+    }
+}
+
+/// When the current link stops being accepted (unix seconds), if there is one.
+pub fn link_expires() -> Option<i64> {
+    LINK.lock().ok()?.as_ref().map(|c| c.expires)
+}
+
+fn baked() -> Option<Config> {
+    Some(Config {
+        url: option_env!("TOL_LIVE_URL")?.to_owned(),
+        db: option_env!("TOL_LIVE_DB")?.to_owned(),
+        player: option_env!("TOL_LIVE_PLAYER")?.to_owned(),
+        expires: option_env!("TOL_LIVE_EXPIRES")?.parse().ok()?,
+        mac: option_env!("TOL_LIVE_MAC")?.to_owned(),
+    })
 }
 
 fn config() -> Option<Config> {
-    Some(Config {
-        url: option_env!("TOL_LIVE_URL")?,
-        db: option_env!("TOL_LIVE_DB")?,
-        player: option_env!("TOL_LIVE_PLAYER")?,
-        expires: option_env!("TOL_LIVE_EXPIRES")?.parse().ok()?,
-        mac: option_env!("TOL_LIVE_MAC")?,
-    })
+    LINK.lock().ok().and_then(|slot| slot.clone()).or_else(baked)
 }
 
 pub struct LivePlugin;
@@ -103,19 +130,18 @@ pub struct LivePlugin;
 impl Plugin for LivePlugin {
     fn build(&self, app: &mut App) {
         let mut state = LiveState::default();
-        match config() {
-            Some(config) => {
-                let shared = Arc::new(Mutex::new(Snapshot {
-                    status: "connecting".into(),
-                    ..Snapshot::default()
-                }));
-                state.shared = Some(shared.clone());
-                std::thread::Builder::new()
-                    .name("live-state".into())
-                    .spawn(move || run(config, shared))
-                    .expect("spawn live-state thread");
-            }
-            None => state.current.status = "live state off".into(),
+        if std::env::var_os("TOL_OFFLINE").is_some() {
+            state.current.status = "live state off".into();
+        } else {
+            let shared = Arc::new(Mutex::new(Snapshot {
+                status: "live state off".into(),
+                ..Snapshot::default()
+            }));
+            state.shared = Some(shared.clone());
+            std::thread::Builder::new()
+                .name("live-state".into())
+                .spawn(move || run(shared))
+                .expect("spawn live-state thread");
         }
         app.insert_resource(state).add_systems(Update, pull);
     }
@@ -129,20 +155,25 @@ fn pull(mut state: ResMut<LiveState>) {
     }
 }
 
-/// Connect and stay connected; every failure is retried with the saved token.
-fn run(config: Config, out: Arc<Mutex<Snapshot>>) {
+/// Wait for a link, connect and stay connected; every failure is retried with the
+/// saved token (and the newest link).
+fn run(out: Arc<Mutex<Snapshot>>) {
     let mut token: Option<String> = None;
     let mut reconnects = 0_u32;
     loop {
+        let Some(config) = config() else {
+            std::thread::sleep(Duration::from_secs(1));
+            continue;
+        };
         publish_status(&out, "connecting", reconnects);
         match connect_with_deadline(&config, token.clone()) {
             Ok(session) => {
                 token = Some(session.token.clone());
                 if session
                     .link(&LinkToken {
-                        player_id: config.player.to_string(),
+                        player_id: config.player.clone(),
                         expires_unix: config.expires,
-                        mac: config.mac.to_string(),
+                        mac: config.mac.clone(),
                     })
                     .is_err()
                 {
@@ -167,11 +198,11 @@ fn run(config: Config, out: Arc<Mutex<Snapshot>>) {
 /// on its own thread and is dropped.
 fn connect_with_deadline(config: &Config, token: Option<String>) -> Result<Session, String> {
     let (tx, rx) = std::sync::mpsc::channel();
-    let (url, db) = (config.url, config.db);
+    let (url, db) = (config.url.clone(), config.db.clone());
     std::thread::Builder::new()
         .name("live-connect".into())
         .spawn(move || {
-            let _ = tx.send(Session::connect(url, db, token));
+            let _ = tx.send(Session::connect(&url, &db, token));
         })
         .map_err(|e| e.to_string())?;
     rx.recv_timeout(Duration::from_secs(8))

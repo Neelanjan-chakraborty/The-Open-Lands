@@ -4,6 +4,7 @@ mod api;
 mod armies;
 mod art;
 mod bake;
+mod battle;
 mod camera;
 mod cards;
 mod dm;
@@ -91,6 +92,7 @@ pub fn main() {
             fog::FogPlugin,
             townhall::TownPlugin,
             tags::TagsPlugin,
+            battle::BattlePlugin,
         ))
         .add_systems(PreStartup, theme::load)
         .add_systems(Update, (theme::restyle, theme::animate_shine))

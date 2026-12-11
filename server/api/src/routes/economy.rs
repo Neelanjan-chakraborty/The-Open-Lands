@@ -97,6 +97,18 @@ pub async fn upgrade_building(
     Ok((StatusCode::CREATED, Json(construction_response(outcome))))
 }
 
+pub async fn repair_building(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<(StatusCode, Json<ConstructionResponse>), AppError> {
+    let outcome = state
+        .world
+        .queue_repair(user.player_id, BuildingId::from_uuid(id))
+        .await?;
+    Ok((StatusCode::CREATED, Json(construction_response(outcome))))
+}
+
 pub async fn move_building(
     State(state): State<AppState>,
     user: AuthUser,
@@ -148,7 +160,7 @@ fn construction_response(outcome: CommandOutcome) -> ConstructionResponse {
     }
 }
 
-fn amounts(cost: ResourceCost) -> ResourceAmountsDto {
+pub(crate) fn amounts(cost: ResourceCost) -> ResourceAmountsDto {
     ResourceAmountsDto {
         food: cost.food,
         wood: cost.wood,
@@ -181,7 +193,8 @@ impl IntoDto for EconomySnapshot {
             population: PopulationDto {
                 capacity: self.population_cap,
                 used: self.population_used,
-                free: (self.population_cap - self.population_used).max(0),
+                free: (self.population - self.population_used).max(0),
+                current: self.population,
             },
             happiness: self.happiness,
             production_multiplier_percent: self.production_multiplier_percent,

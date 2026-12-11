@@ -76,6 +76,9 @@ pub trait RecruitTrained {
         name: Option<String>,
         troops: Troops,
     ) -> Result<tol_world::RecruitOutcome, tol_world::MilitaryError>;
+
+    /// One finished barracks, archery range and stable on free land the player owns.
+    async fn add_training_buildings(&self, player: PlayerId);
 }
 
 impl RecruitTrained for WorldService {
@@ -85,6 +88,11 @@ impl RecruitTrained for WorldService {
         name: Option<String>,
         troops: Troops,
     ) -> Result<tol_world::RecruitOutcome, tol_world::MilitaryError> {
+        self.add_training_buildings(player).await;
+        self.recruit(player, name, troops).await
+    }
+
+    async fn add_training_buildings(&self, player: PlayerId) {
         for kind in [
             tol_model::BuildingKind::Barracks,
             tol_model::BuildingKind::ArcheryRange,
@@ -111,7 +119,6 @@ impl RecruitTrained for WorldService {
             .await
             .unwrap();
         }
-        self.recruit(player, name, troops).await
     }
 }
 

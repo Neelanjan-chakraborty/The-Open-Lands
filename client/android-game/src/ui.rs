@@ -13,8 +13,7 @@ use tol_core::{
     worldgen,
 };
 use tol_model::{
-    ArmyId, ArmyStatus, AxialCoord, BuildingKind, QueueKind, ResourceKind, TerrainType, Troops,
-    UnitKind,
+    ArmyId, ArmyStatus, AxialCoord, BuildingKind, QueueKind, ResourceKind, TerrainType, UnitKind,
 };
 use tol_protocol::economy::{BuildingDto, QueueItemDto};
 
@@ -33,8 +32,6 @@ const TAP_SLOP: f32 = 12.0;
 const TAP_SECS: f32 = 0.45;
 /// Holding a finger still this long on one of your buildings picks it up.
 const LONG_PRESS_SECS: f32 = 0.5;
-/// Troops trained per recruit tap.
-const RECRUIT_SQUAD: i32 = 5;
 
 pub(crate) const INK: Color = Color::srgb(0.96, 0.92, 0.80);
 pub(crate) const DIM: Color = Color::srgb(0.70, 0.66, 0.55);
@@ -103,8 +100,16 @@ pub(crate) enum Action {
     PickArmy(ArmyId),
     /// Confirm the march to the selected tile.
     March,
-    /// Train a squad of this unit.
+    /// Queue one training batch of this unit.
     Recruit(UnitKind),
+    /// Take a batch out of the training queue.
+    CancelTraining(uuid::Uuid),
+    /// Fold the first army into the second (same tile, both idle).
+    Merge(ArmyId, ArmyId),
+    /// Repair a damaged or ruined building.
+    Repair(uuid::Uuid),
+    /// A tap on the live battle card.
+    Battle(crate::battle::BattleClick),
     Collect,
     /// Pick a builder (sending it out of the town hall if it is inside).
     CrewTap(u32),
@@ -521,14 +526,21 @@ fn pointer(
                             }
                         }
                         (Action::Recruit(kind), _) => {
-                            let mut troops = Troops::default();
-                            match kind {
-                                UnitKind::Spearman => troops.spearmen = RECRUIT_SQUAD,
-                                UnitKind::Archer => troops.archers = RECRUIT_SQUAD,
-                                UnitKind::Cavalry => troops.cavalry = RECRUIT_SQUAD,
-                            }
-                            api.send(Command::Recruit { troops });
+                            api.send(Command::Train { kind, batches: 1 });
                         }
+                        (Action::CancelTraining(id), _) => {
+                            api.send(Command::CancelTraining { id });
+                        }
+                        (Action::Merge(from, into), _) => {
+                            api.send(Command::Merge { from, into });
+                        }
+                        (Action::Repair(id), _) => api.send(Command::Repair { id }),
+                        (Action::Battle(click), _) => match click {
+                            crate::battle::BattleClick::Order(squad, action) => {
+                                api.battle_order(squad, action);
+                            }
+                            crate::battle::BattleClick::Close => api.battle_close(),
+                        },
                         (Action::Claim, Some((q, r))) => api.send(Command::Claim { q, r }),
                         (Action::ClaimHive, Some((q, r))) => api.send(Command::ClaimHive { q, r }),
                         (Action::Place, Some((q, r))) => {
@@ -682,7 +694,7 @@ fn terrain_name(terrain: TerrainType) -> &'static str {
     }
 }
 
-fn unit_name(kind: UnitKind) -> &'static str {
+pub(crate) fn unit_name(kind: UnitKind) -> &'static str {
     match kind {
         UnitKind::Spearman => "spearmen",
         UnitKind::Archer => "archers",
@@ -706,11 +718,13 @@ pub(crate) fn kind_name(kind: BuildingKind) -> &'static str {
 }
 
 fn cost_label(config: &EconomyConfig, kind: BuildingKind) -> String {
-    let Some(level) = config.building_level(kind, 1) else {
-        return String::new();
-    };
-    let c = &level.cost;
-    // Short, one line: 60w 20s (food, wood, stone, gold).
+    config
+        .building_level(kind, 1)
+        .map_or_else(String::new, |level| cost_line(&level.cost))
+}
+
+/// Short, one line: 60w 20s (food, wood, stone, gold).
+fn cost_line(c: &tol_config::ResourceCost) -> String {
     [("f", c.food), ("w", c.wood), ("s", c.stone), ("g", c.gold)]
         .iter()
         .filter(|(_, v)| *v > 0)
@@ -1337,6 +1351,19 @@ fn rebuild_panel(
                     None,
                     Val::Percent(100.0),
                 );
+                // Another idle army of mine on this tile: fold this one into it.
+                if let Some(other) = s.armies.iter().find(|o| {
+                    o.id != army.id && (o.q, o.r) == (q, r) && o.status == ArmyStatus::Idle
+                }) {
+                    button(
+                        p,
+                        Action::Merge(army.id, other.id),
+                        true,
+                        &format!("Merge into {}", other.name),
+                        None,
+                        Val::Percent(100.0),
+                    );
+                }
             } else {
                 text_line(p, "Not ready yet.", 13.0, DIM);
             }
@@ -1378,7 +1405,13 @@ fn rebuild_panel(
                         Color::srgb(0.9, 0.7, 0.25),
                     );
                 }
-                let health = if b.damaged { 50 } else { 100 };
+                let health = if b.ruined {
+                    0
+                } else if b.damaged {
+                    50
+                } else {
+                    100
+                };
                 text_line(p, format!("Health {health}%"), 14.0, DIM);
                 p.spawn((
                     Node {
@@ -1403,12 +1436,43 @@ fn rebuild_panel(
                     ));
                 });
                 if b.damaged {
-                    text_line(p, "Damaged: it produces less until repaired.", 13.0, DIM);
+                    let repairing = s.economy.as_ref().is_some_and(|e| {
+                        e.queue.iter().any(|i| {
+                            i.kind == tol_model::QueueKind::Repair && i.building_id == Some(b.id)
+                        })
+                    });
+                    let (note, percent) = if b.ruined {
+                        (
+                            "In ruins: it produces nothing until repaired.",
+                            config.territory.ruined_repair_cost_percent,
+                        )
+                    } else {
+                        (
+                            "Damaged: it produces less, and falls into ruin if left unrepaired.",
+                            config.territory.repair_cost_percent,
+                        )
+                    };
+                    text_line(p, note, 13.0, DIM);
+                    if !repairing {
+                        let cost = config
+                            .building_level(b.kind, b.level)
+                            .map(|def| def.cost.scaled(percent, 100))
+                            .unwrap_or_default();
+                        button(
+                            p,
+                            Action::Repair(b.id.as_uuid()),
+                            true,
+                            "Repair",
+                            Some(cost_line(&cost)),
+                            Val::Percent(100.0),
+                        );
+                    }
                 }
                 if let Some(kind) = b.kind.trains() {
                     let military = &config.military;
-                    let cost = tol_core::economy::recruit_cost(military, kind, RECRUIT_SQUAD)
-                        .unwrap_or_default();
+                    let batch = military.batch_size;
+                    let cost =
+                        tol_core::economy::recruit_cost(military, kind, batch).unwrap_or_default();
                     let sub = [
                         ("f", cost.food),
                         ("w", cost.wood),
@@ -1420,14 +1484,29 @@ fn rebuild_panel(
                     .map(|(n, v)| format!("{v}{n}"))
                     .collect::<Vec<_>>()
                     .join(" ");
+                    let (queued, slots) = s
+                        .training
+                        .as_ref()
+                        .map_or((0, military.training_slots(1)), |t| {
+                            (t.queue.len() as i64, t.slots)
+                        });
+                    let seconds = tol_core::training::batch_seconds(military, kind, b.level);
                     button(
                         p,
                         Action::Recruit(kind),
-                        !b.damaged,
-                        &format!("Train {RECRUIT_SQUAD} {}", unit_name(kind)),
-                        Some(sub),
+                        !b.damaged && queued < slots,
+                        &format!("Train a batch of {batch} {}", unit_name(kind)),
+                        Some(format!("{sub}  {seconds}s  queue {queued}/{slots}")),
                         Val::Percent(100.0),
                     );
+                    if queued > 0 {
+                        text_line(
+                            p,
+                            "Batches train one at a time and muster beside the building that trains them.",
+                            12.0,
+                            DIM,
+                        );
+                    }
                 }
             }
             Here::Constructing(i) => {
@@ -1954,13 +2033,12 @@ fn dev_army_hooks(session: Res<Session>, api: Res<Api>, mut step: Local<u8>) {
             });
         }
         if let Ok(name) = std::env::var("TOL_RECRUIT") {
-            let mut troops = Troops::default();
-            match name.to_lowercase().as_str() {
-                "archer" => troops.archers = RECRUIT_SQUAD,
-                "cavalry" => troops.cavalry = RECRUIT_SQUAD,
-                _ => troops.spearmen = RECRUIT_SQUAD,
-            }
-            api.send(Command::Recruit { troops });
+            let kind = match name.to_lowercase().as_str() {
+                "archer" => UnitKind::Archer,
+                "cavalry" => UnitKind::Cavalry,
+                _ => UnitKind::Spearman,
+            };
+            api.send(Command::Train { kind, batches: 1 });
         }
         return;
     }

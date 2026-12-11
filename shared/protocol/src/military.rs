@@ -1,10 +1,12 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use tol_model::{Army, ArmyId, ArmyStatus, BattleId, BattleReport, PlayerId, Troops};
+use tol_model::{
+    Army, ArmyId, ArmyStatus, BattleId, BattleReport, BuildingId, BuildingKind, PlayerId, Troops,
+    UnitKind,
+};
+use uuid::Uuid;
 
-use crate::{FieldError, economy::EconomySnapshotResponse, economy::ResourceAmountsDto};
-
-pub const MAX_ARMY_NAME_LEN: usize = 32;
+use crate::{economy::EconomySnapshotResponse, economy::ResourceAmountsDto};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CoordDto {
@@ -47,44 +49,6 @@ impl From<Army> for ArmyDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RecruitRequest {
-    pub name: Option<String>,
-    pub troops: Troops,
-}
-
-impl RecruitRequest {
-    pub fn validate(&self) -> Result<(), Vec<FieldError>> {
-        let mut errors = Vec::new();
-        if let Some(name) = &self.name {
-            let name = name.trim();
-            if name.is_empty()
-                || name.chars().count() > MAX_ARMY_NAME_LEN
-                || !name
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || " -'".contains(c))
-            {
-                errors.push(FieldError::new(
-                    "name",
-                    format!(
-                        "army name must be 1-{MAX_ARMY_NAME_LEN} letters, digits, spaces, - or '"
-                    ),
-                ));
-            }
-        }
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(errors)
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReinforceRequest {
-    pub troops: Troops,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MoveArmyRequest {
     pub q: i32,
     pub r: i32,
@@ -93,12 +57,6 @@ pub struct MoveArmyRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArmiesResponse {
     pub armies: Vec<ArmyDto>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ArmyResponse {
-    pub army: ArmyDto,
-    pub economy: EconomySnapshotResponse,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -202,20 +160,55 @@ pub struct BattlesResponse {
     pub battles: Vec<BattleDto>,
 }
 
+/// Queue `batches` training batches of one unit kind (`batch_size` troops each).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrainRequest {
+    pub kind: UnitKind,
+    #[serde(default = "one")]
+    pub batches: i32,
+}
+
+const fn one() -> i32 {
+    1
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrainingBatchDto {
+    pub id: Uuid,
+    pub building_id: BuildingId,
+    pub building_kind: BuildingKind,
+    /// Where the building stands; the finished army musters beside it.
+    pub q: i32,
+    pub r: i32,
+    pub kind: UnitKind,
+    pub troops: i32,
+    pub cost: ResourceAmountsDto,
+    pub starts_at: DateTime<Utc>,
+    pub completes_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrainingResponse {
+    pub queue: Vec<TrainingBatchDto>,
+    /// Batches the queue can hold at the current settlement level.
+    pub slots: i64,
+    pub economy: EconomySnapshotResponse,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MergeArmyRequest {
+    /// The army that absorbs this one.
+    pub into: ArmyId,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn army_names_are_validated() {
-        let request = |name: Option<&str>| RecruitRequest {
-            name: name.map(ToString::to_string),
-            troops: Troops::new(1, 0, 0),
-        };
-        assert!(request(None).validate().is_ok());
-        assert!(request(Some("Vanguard")).validate().is_ok());
-        assert!(request(Some("")).validate().is_err());
-        assert!(request(Some("<b>")).validate().is_err());
-        assert!(request(Some(&"x".repeat(33))).validate().is_err());
+    fn a_train_request_defaults_to_one_batch() {
+        let request: TrainRequest = serde_json::from_str(r#"{"kind":"archer"}"#).unwrap();
+        assert_eq!(request.kind, UnitKind::Archer);
+        assert_eq!(request.batches, 1);
     }
 }

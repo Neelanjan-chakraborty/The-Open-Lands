@@ -330,6 +330,59 @@ pub fn check_queue(pending: usize, max: usize) -> Result<(), EconomyRejection> {
     Ok(())
 }
 
+/// Millionths of a person: the unit of `population_remainder`.
+pub const POPULATION_SCALE: i64 = 1_000_000;
+
+/// Advance a settlement's population by `seconds`.
+///
+/// While food production is positive the population closes
+/// `population_growth_percent_per_hour` of the gap to `cap` per hour; while the store is empty
+/// (`starving`) `starvation_population_loss_percent_per_hour` of it leaves per hour. It never exceeds the
+/// cap (a lost house sends people away at once). `remainder` carries the
+/// fraction of a person between calls, in millionths.
+#[must_use]
+pub fn grow_population(
+    config: &EconomyConfig,
+    population: i64,
+    remainder: i64,
+    cap: i64,
+    food_per_hour: i64,
+    starving: bool,
+    seconds: i64,
+) -> (i64, i64) {
+    let growth_percent = config.population_growth_percent_per_hour;
+    let loss_percent = config.starvation_population_loss_percent_per_hour;
+    let cap = cap.max(0);
+    let population = population.clamp(0, cap);
+    if seconds <= 0 {
+        return (population, remainder);
+    }
+    // Exact exponential approach, so the result does not depend on how often
+    // the player happens to be settled.
+    let hours = seconds as f64 / 3_600.0;
+    let scale = POPULATION_SCALE as f64;
+    let now = population as f64 * scale + remainder.clamp(0, POPULATION_SCALE - 1) as f64;
+    let next = if starving {
+        now * (1.0 - loss_percent as f64 / 100.0).powf(hours)
+    } else if food_per_hour > 0 {
+        let gap = cap as f64 * scale - now;
+        cap as f64 * scale - gap * (1.0 - growth_percent as f64 / 100.0).powf(hours)
+    } else {
+        now
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    let total = next.round() as i64;
+    let people = total.div_euclid(POPULATION_SCALE);
+    let left = total.rem_euclid(POPULATION_SCALE);
+    if people >= cap {
+        (cap, 0)
+    } else if people < 0 {
+        (0, 0)
+    } else {
+        (people, left)
+    }
+}
+
 pub fn check_population(
     population_cap: i64,
     workers_in_use_or_reserved: i64,
@@ -363,6 +416,30 @@ pub fn refund(cost: &ResourceCost, percent: i64) -> ResourceCost {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn population_grows_toward_the_cap_and_stops_there() {
+        let (one_hour, _) = grow_population(&EconomyConfig::default(), 10, 0, 30, 5, false, 3_600);
+        assert_eq!(one_hour, 14);
+        let (later, _) = grow_population(&EconomyConfig::default(), 10, 0, 30, 5, false, 30 * 3_600);
+        assert_eq!(later, 29, "approaches the cap");
+        // Two half-hour settles land where one hour does.
+        let (half, rest) = grow_population(&EconomyConfig::default(), 10, 0, 30, 5, false, 1_800);
+        let (twice, _) = grow_population(&EconomyConfig::default(), half, rest, 30, 5, false, 1_800);
+        assert_eq!(twice, one_hour);
+        let (no_food, _) = grow_population(&EconomyConfig::default(), 10, 0, 30, 0, false, 3_600);
+        assert_eq!(no_food, 10);
+        assert_eq!(grow_population(&EconomyConfig::default(), 40, 0, 30, 5, false, 1).0, 30);
+    }
+
+    #[test]
+    fn starvation_drives_people_away() {
+        let (left, _) = grow_population(&EconomyConfig::default(), 100, 0, 100, -5, true, 3_600);
+        assert_eq!(left, 95);
+        let (small, rest) = grow_population(&EconomyConfig::default(), 10, 0, 30, 5, false, 60);
+        assert_eq!(small, 10);
+        assert!(rest > 0, "fractions carry over");
+    }
+
     use super::*;
     use chrono::TimeDelta;
 

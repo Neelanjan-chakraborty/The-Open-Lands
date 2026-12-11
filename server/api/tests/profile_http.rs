@@ -38,6 +38,7 @@ async fn boot() -> Option<String> {
         database_url: url,
         jwt_secret: "pf-test-secret-0123456789abcdef0123456789abcdef".into(),
         jwt_ttl: Duration::from_secs(3_600),
+        refresh_ttl: Duration::from_secs(86_400),
         world_name: "pf".into(),
         world: WorldConfig::default(),
         economy: EconomyConfig::default(),
@@ -293,6 +294,83 @@ async fn names_profile_google_and_deletion_work_over_http() {
         format!("{base}/auth/login"),
         None,
         Some(json!({ "username": b_user, "password": b_pass })),
+    )
+    .await;
+    assert_eq!(status, 401);
+}
+
+#[tokio::test]
+async fn refresh_tokens_rotate_and_a_reused_token_revokes_the_session() {
+    let Some(base) = boot().await else {
+        eprintln!("DATABASE_URL not set; skipping");
+        return;
+    };
+    let id = Uuid::new_v4().simple().to_string();
+    let (status, body) = call(
+        "POST",
+        format!("{base}/auth/register"),
+        None,
+        Some(json!({ "username": format!("r{}", &id[..12]), "password": format!("pw-{id}") })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let first = body["refresh_token"].as_str().expect("refresh token").to_owned();
+
+    // Rotation: a new pair, and the new access token works.
+    let (status, body) = call(
+        "POST",
+        format!("{base}/auth/refresh"),
+        None,
+        Some(json!({ "refresh_token": first })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let second = body["refresh_token"].as_str().unwrap().to_owned();
+    assert_ne!(first, second);
+    let access = body["token"].as_str().unwrap().to_owned();
+    let (status, _) = call("GET", format!("{base}/profile"), Some(&access), None).await;
+    assert_eq!(status, 200);
+
+    // Replaying the rotated token is theft: the whole family dies, including `second`.
+    let (status, _) = call(
+        "POST",
+        format!("{base}/auth/refresh"),
+        None,
+        Some(json!({ "refresh_token": first })),
+    )
+    .await;
+    assert_eq!(status, 401);
+    let (status, _) = call(
+        "POST",
+        format!("{base}/auth/refresh"),
+        None,
+        Some(json!({ "refresh_token": second })),
+    )
+    .await;
+    assert_eq!(status, 401, "reuse revoked the family");
+
+    // Logout revokes a fresh family.
+    let (_, body) = call(
+        "POST",
+        format!("{base}/auth/login"),
+        None,
+        Some(json!({ "username": format!("r{}", &id[..12]), "password": format!("pw-{id}") })),
+    )
+    .await;
+    let third = body["refresh_token"].as_str().unwrap().to_owned();
+    let (status, _) = call(
+        "POST",
+        format!("{base}/auth/logout"),
+        None,
+        Some(json!({ "refresh_token": third })),
+    )
+    .await;
+    assert_eq!(status, 204);
+    let (status, _) = call(
+        "POST",
+        format!("{base}/auth/refresh"),
+        None,
+        Some(json!({ "refresh_token": third })),
     )
     .await;
     assert_eq!(status, 401);

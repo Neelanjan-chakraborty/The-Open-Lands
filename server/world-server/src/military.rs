@@ -122,6 +122,18 @@ const MAX_RESOLVED_PER_CALL: usize = 200;
 impl WorldService {
     pub async fn list_armies(&self, player_id: PlayerId) -> Result<Vec<Army>, MilitaryError> {
         self.resolve_quietly().await;
+        // Finished training batches become armies in the settle step.
+        let (due,): (bool,) = sqlx::query_as(
+            "SELECT EXISTS (SELECT 1 FROM training_queue WHERE player_id = $1 AND completes_at <= $2)",
+        )
+        .bind(player_id.as_uuid())
+        .bind(self.now())
+        .fetch_one(self.pool())
+        .await?;
+        if due {
+            let settled = self.begin_settled(player_id).await?;
+            settled.transaction.commit().await?;
+        }
         let rows = sqlx::query_as::<_, ArmyRow>(army_select!(
             "WHERE player_id = $1 ORDER BY created_at, id"
         ))
@@ -131,6 +143,8 @@ impl WorldService {
         rows.into_iter().map(ArmyRow::into_army).collect()
     }
 
+    /// Instant recruitment, bypassing the training queue. Players train
+    /// through [`WorldService::train`]; this remains for tests and tools.
     pub async fn recruit(
         &self,
         player_id: PlayerId,
@@ -203,6 +217,8 @@ impl WorldService {
         Ok(RecruitOutcome { army, snapshot })
     }
 
+    /// Instant reinforcement at the settlement, bypassing the training queue
+    /// (tests and tools). Players train a batch and merge it instead.
     pub async fn reinforce(
         &self,
         player_id: PlayerId,
@@ -306,6 +322,70 @@ impl WorldService {
         let snapshot = self.snapshot_in(&mut settled, player_id).await?;
         settled.transaction.commit().await?;
         Ok(snapshot)
+    }
+
+    /// Fold `from` into `into`: both must be yours, idle and on the same tile.
+    /// The merged army is ready when the later of the two is.
+    pub async fn merge_armies(
+        &self,
+        player_id: PlayerId,
+        from: ArmyId,
+        into: ArmyId,
+    ) -> Result<Army, MilitaryError> {
+        self.resolve_quietly().await;
+        if from == into {
+            return Err(MilitaryError::CannotMerge);
+        }
+        let mut transaction = self.pool().begin().await?;
+        // Lock both rows in id order so two opposite merges cannot deadlock.
+        let (first, second) = if from.as_uuid() < into.as_uuid() {
+            (from, into)
+        } else {
+            (into, from)
+        };
+        let a = self
+            .lock_own_army(&mut transaction, player_id, first)
+            .await?;
+        let b = self
+            .lock_own_army(&mut transaction, player_id, second)
+            .await?;
+        let (source, target) = if a.id == from { (a, b) } else { (b, a) };
+        if source.status != ArmyStatus::Idle
+            || target.status != ArmyStatus::Idle
+            || source.coord != target.coord
+        {
+            return Err(MilitaryError::CannotMerge);
+        }
+        let total = target.troops.plus(&source.troops);
+        let ready_at = target.ready_at.max(source.ready_at);
+        sqlx::query("DELETE FROM armies WHERE id = $1")
+            .bind(source.id.as_uuid())
+            .execute(&mut *transaction)
+            .await?;
+        sqlx::query(
+            "UPDATE armies SET spearmen = $2, archers = $3, cavalry = $4, ready_at = $5 \
+             WHERE id = $1",
+        )
+        .bind(target.id.as_uuid())
+        .bind(total.spearmen)
+        .bind(total.archers)
+        .bind(total.cavalry)
+        .bind(ready_at)
+        .execute(&mut *transaction)
+        .await?;
+        self.event(
+            &mut transaction,
+            player_id,
+            "army.merged",
+            json!({ "from": source.id, "into": target.id, "troops": total }),
+        )
+        .await?;
+        let army = self
+            .load_army_in(&mut transaction, target.id.as_uuid())
+            .await?
+            .ok_or(MilitaryError::ArmyNotFound)?;
+        transaction.commit().await?;
+        Ok(army)
     }
 
     pub async fn move_army(
@@ -1144,7 +1224,7 @@ impl WorldService {
         Ok(moved)
     }
 
-    async fn standing_troops(
+    pub(crate) async fn standing_troops(
         &self,
         tx: &mut Transaction<'static, Postgres>,
         player_id: PlayerId,

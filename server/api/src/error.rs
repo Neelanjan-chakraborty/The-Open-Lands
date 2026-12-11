@@ -221,6 +221,7 @@ fn economy_status(error: &tol_world::EconomyError) -> (StatusCode, &'static str)
         EconomyError::RelocationUnavailable => (StatusCode::CONFLICT, "RELOCATION_UNAVAILABLE"),
         EconomyError::BuildingBusy => (StatusCode::CONFLICT, "BUILDING_BUSY"),
         EconomyError::AlreadyQueued => (StatusCode::CONFLICT, "ALREADY_QUEUED"),
+        EconomyError::NotDamaged => (StatusCode::CONFLICT, "NOT_DAMAGED"),
         EconomyError::QueueItemNotFound => (StatusCode::NOT_FOUND, "QUEUE_ITEM_NOT_FOUND"),
         EconomyError::QueueItemNotCancellable => {
             (StatusCode::CONFLICT, "QUEUE_ITEM_NOT_CANCELLABLE")
@@ -391,6 +392,9 @@ fn military_status(error: &tol_world::MilitaryError) -> (StatusCode, &'static st
         MilitaryError::ArmyNotAtSettlement => (StatusCode::CONFLICT, "ARMY_NOT_AT_SETTLEMENT"),
         MilitaryError::SupplyExceeded => (StatusCode::CONFLICT, "SUPPLY_EXCEEDED"),
         MilitaryError::NeedsTrainingBuilding => (StatusCode::CONFLICT, "NEEDS_TRAINING_BUILDING"),
+        MilitaryError::TrainingQueueFull => (StatusCode::CONFLICT, "TRAINING_QUEUE_FULL"),
+        MilitaryError::TrainingBatchNotFound => (StatusCode::NOT_FOUND, "TRAINING_BATCH_NOT_FOUND"),
+        MilitaryError::CannotMerge => (StatusCode::CONFLICT, "CANNOT_MERGE"),
         MilitaryError::Protected => (StatusCode::CONFLICT, "TERRITORY_PROTECTED"),
         MilitaryError::InvalidTroops => (StatusCode::UNPROCESSABLE_ENTITY, "INVALID_TROOPS"),
         MilitaryError::InvalidDestination => {

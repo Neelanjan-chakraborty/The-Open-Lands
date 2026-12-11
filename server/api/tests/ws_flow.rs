@@ -196,6 +196,7 @@ async fn boot(
         database_url: url,
         jwt_secret: SECRET.into(),
         jwt_ttl: Duration::from_secs(3_600),
+        refresh_ttl: Duration::from_secs(86_400),
         world_name: "ws".into(),
         world: WorldConfig::default(),
         economy: EconomyConfig::default(),

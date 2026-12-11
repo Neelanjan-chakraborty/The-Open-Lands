@@ -8,7 +8,6 @@ use serde::Deserialize;
 use tol_config::ResourceCost;
 use tol_model::PlayerId;
 use tol_protocol::{
-    AuthResponse,
     economy::ResourceAmountsDto,
     profile::{
         AchievementDto, AchievementsResponse, AuthConfigResponse, ClaimResponse, GoogleCodeRequest,
@@ -19,7 +18,7 @@ use tol_protocol::{
 use uuid::Uuid;
 
 use crate::{
-    auth::{AuthUser, jwt, password},
+    auth::{AuthUser, password},
     error::{AppError, is_unique_violation},
     routes::auth::load_profile,
     state::AppState,
@@ -276,19 +275,9 @@ pub async fn google_login(
         .await
         .map_err(AppError::internal)?;
     let player = load_profile(&state.pool, PlayerId::from_uuid(player_id)).await?;
-    let (token, expires_at) = jwt::issue(
-        &state.config.jwt_secret,
-        user_id,
-        player_id,
-        state.config.jwt_ttl,
-    )
-    .map_err(AppError::internal)?;
+    let auth = crate::routes::auth::session(&state, user_id, player_id, player).await?;
     Ok(Json(GoogleLoginResponse {
-        auth: AuthResponse {
-            token,
-            expires_at,
-            player,
-        },
+        auth,
         username,
         password: new_password,
     }))

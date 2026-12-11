@@ -27,6 +27,22 @@ impl UnitKind {
         }
     }
 
+    /// Stable storage code (the index).
+    #[must_use]
+    pub const fn code(self) -> i16 {
+        self.index() as i16
+    }
+
+    #[must_use]
+    pub const fn from_code(code: i16) -> Option<Self> {
+        match code {
+            0 => Some(Self::Spearman),
+            1 => Some(Self::Archer),
+            2 => Some(Self::Cavalry),
+            _ => None,
+        }
+    }
+
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -80,6 +96,14 @@ impl Troops {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.total() == 0
+    }
+
+    /// `count` units of one kind and nothing else.
+    #[must_use]
+    pub fn of(kind: UnitKind, count: i32) -> Self {
+        let mut troops = Self::default();
+        troops.set(kind, count);
+        troops
     }
 
     #[must_use]

@@ -415,11 +415,11 @@ fn make_shine() -> Image {
         for x in 0..SHINE_W {
             let u = (x as f32 + 0.5) / w;
             let v = (y as f32 + 0.5) / h;
-            // a soft round glow: stretched along a thin frame strip it becomes a gleam dash
-            let du = (u - 0.5) / 0.075;
-            let dv = (v - 0.5) / 0.11;
+            // a soft round glow: stretched along a thin frame strip it becomes a long thin gleam
+            let du = (u - 0.5) / 0.085;
+            let dv = (v - 0.5) / 0.085;
             let a = (-(du * du + dv * dv)).exp();
-            let warm = mix3([1.0, 0.84, 0.50], [1.0, 0.98, 0.90], a);
+            let warm = mix3([1.0, 0.86, 0.56], [1.0, 0.98, 0.90], a);
             buf.put(x, y, warm, a);
         }
     }

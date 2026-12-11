@@ -915,7 +915,7 @@ impl WorldService {
             }
             sqlx::query(
                 "UPDATE buildings SET player_id = $2, settlement_id = $3, condition = 'damaged', \
-                 captured_from = $4, captured_at = $5 WHERE tile_id = $1",
+                 damaged_since = $5, captured_from = $4, captured_at = $5 WHERE tile_id = $1",
             )
             .bind(tile_id)
             .bind(captor)

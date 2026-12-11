@@ -39,6 +39,8 @@ pub struct EconomySnapshot {
     pub stocks: Vec<StockView>,
     pub population_cap: i64,
     pub population_used: i64,
+    /// People living in the settlement; grows toward `population_cap`.
+    pub population: i64,
     pub happiness: u8,
     pub production_multiplier_percent: i64,
     pub supply_bonus: i32,
@@ -89,6 +91,8 @@ pub(crate) struct Settled {
     pub(crate) config: std::sync::Arc<EconomyConfig>,
     /// Production lost while a homeland occupation is in force.
     pub(crate) occupation_penalty: i64,
+    /// People available to work (see `tol_core::economy::grow_population`).
+    pub(crate) population: i64,
 }
 
 impl Settled {
@@ -301,7 +305,7 @@ impl WorldService {
             .ok_or(EconomyError::InvalidLocation)?;
         let derived = self.derived_for(&settled);
         economy::check_population(
-            derived.population_cap,
+            settled.population,
             derived.population_used + self.reserved_workers(&settled, &pending),
             def.workers,
         )?;
@@ -614,7 +618,7 @@ impl WorldService {
         let extra_workers = (def.workers - current_def.map_or(0, |current| current.workers)).max(0);
         let derived = self.derived_for(&settled);
         economy::check_population(
-            derived.population_cap,
+            settled.population,
             derived.population_used + self.reserved_workers(&settled, &pending),
             extra_workers,
         )?;
@@ -676,6 +680,131 @@ impl WorldService {
             completes_at,
         };
         self.finish(settled, player_id, item).await
+    }
+
+    /// Queue a repair of a damaged or ruined building. It takes a builder like
+    /// any construction; the cost and time are a share of the building's
+    /// current level (more for a ruin).
+    pub async fn queue_repair(
+        &self,
+        player_id: PlayerId,
+        building_id: BuildingId,
+    ) -> Result<CommandOutcome, EconomyError> {
+        let mut settled = self.begin_settled(player_id).await?;
+        let pending = self
+            .pending_items(&mut settled.transaction, player_id)
+            .await?;
+        let economy = self.economy();
+
+        let building = settled
+            .buildings
+            .iter()
+            .find(|building| building.id == building_id)
+            .cloned()
+            .ok_or(EconomyError::BuildingNotFound)?;
+        if !building.damaged {
+            return Err(EconomyError::NotDamaged);
+        }
+        if pending
+            .iter()
+            .any(|(item, _)| item.building_id == Some(building_id))
+        {
+            return Err(EconomyError::AlreadyQueued);
+        }
+        economy::check_queue(pending.len(), economy.builders(settled.level))?;
+
+        let def = economy
+            .building_level(building.kind, building.level)
+            .ok_or(EconomyError::BuildingNotFound)?;
+        let percent = if building.ruined {
+            economy.territory.ruined_repair_cost_percent
+        } else {
+            economy.territory.repair_cost_percent
+        };
+        let (cost, build_seconds) = self.refuge_terms(
+            &settled,
+            &def.cost.scaled(percent, 100),
+            (def.build_seconds * percent / 100).max(1),
+        );
+        self.charge(&mut settled, player_id, &cost).await?;
+        let item_id = QueueItemId::new();
+        let (started_at, completes_at) = (settled.now, settled.now + seconds(build_seconds));
+        let inserted = sqlx::query(
+            r#"
+            INSERT INTO construction_queue
+                (id, world_id, player_id, settlement_id, kind, building_kind, building_id,
+                 tile_id, target_level, cost, started_at, completes_at)
+            VALUES ($1, $2, $3, $4, 'repair', $5, $6, $7, $8, $9, $10, $11)
+            "#,
+        )
+        .bind(item_id.as_uuid())
+        .bind(self.record().id)
+        .bind(player_id.as_uuid())
+        .bind(settled.settlement_id)
+        .bind(building.kind.code())
+        .bind(building_id.as_uuid())
+        .bind(building.tile_id)
+        .bind(building.level)
+        .bind(json!(cost))
+        .bind(started_at)
+        .bind(completes_at)
+        .execute(&mut *settled.transaction)
+        .await;
+        match inserted {
+            Ok(_) => {}
+            Err(error) if is_unique_violation(&error) => return Err(EconomyError::AlreadyQueued),
+            Err(error) => return Err(error.into()),
+        }
+
+        self.event(
+            &mut settled.transaction,
+            player_id,
+            "building.repair_queued",
+            json!({
+                "item_id": item_id,
+                "building_id": building_id,
+                "building": building.kind.name(),
+                "ruined": building.ruined,
+                "cost": cost,
+                "completes_at": completes_at,
+            }),
+        )
+        .await?;
+
+        let item = QueueItem {
+            id: item_id,
+            kind: QueueKind::Repair,
+            building_kind: Some(building.kind),
+            building_id: Some(building_id),
+            coord: Some(AxialCoord::new(building.q, building.r)),
+            target_level: building.level,
+            started_at,
+            completes_at,
+        };
+        self.finish(settled, player_id, item).await
+    }
+
+    /// Settle every player who has a building due to fall into ruin.
+    pub async fn ruin_neglected_for_all(&self, limit: i64) -> Result<usize, EconomyError> {
+        let before = self.now() - TimeDelta::hours(self.economy().territory.ruin_after_hours);
+        let players: Vec<(Uuid,)> = sqlx::query_as(
+            "SELECT DISTINCT player_id FROM buildings WHERE world_id = $1 \
+             AND condition = 'damaged' AND damaged_since <= $2 LIMIT $3",
+        )
+        .bind(self.record().id)
+        .bind(before)
+        .bind(limit)
+        .fetch_all(self.pool())
+        .await?;
+        let mut settled_players = 0;
+        for (player,) in players {
+            match self.economy_snapshot(PlayerId::from_uuid(player)).await {
+                Ok(_) => settled_players += 1,
+                Err(EconomyError::SettlementNotFound) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(settled_players)
     }
 
     pub async fn queue_upgrade_settlement(
@@ -1028,15 +1157,40 @@ impl WorldService {
             .try_into()
             .map_err(|_| EconomyError::Corrupt("missing resource rows"))?;
         let before = stocks.map(|stock| stock.amount);
+        let population_since = stocks[0].updated_at;
 
-        let settlement: Option<(Uuid, i64, i32)> = sqlx::query_as(
-            "SELECT id, tile_id, level FROM settlements WHERE player_id = $1 FOR UPDATE",
+        let settlement: Option<(Uuid, i64, i32, Option<i64>, i64)> = sqlx::query_as(
+            "SELECT id, tile_id, level, population, population_remainder \
+             FROM settlements WHERE player_id = $1 FOR UPDATE",
         )
         .bind(player_id.as_uuid())
         .fetch_optional(&mut *transaction)
         .await?;
-        let (settlement_id, settlement_tile_id, mut level) =
+        let (settlement_id, settlement_tile_id, mut level, stored_population, population_remainder) =
             settlement.ok_or(EconomyError::SettlementNotFound)?;
+
+        // A building left damaged too long falls into ruin.
+        let ruin_before = now - TimeDelta::hours(economy.territory.ruin_after_hours);
+        let ruined: Vec<(Uuid, i16)> = sqlx::query_as(
+            "UPDATE buildings SET condition = 'ruined' WHERE player_id = $1 \
+             AND condition = 'damaged' AND damaged_since <= $2 RETURNING id, kind",
+        )
+        .bind(player_id.as_uuid())
+        .bind(ruin_before)
+        .fetch_all(&mut *transaction)
+        .await?;
+        for (id, kind) in ruined {
+            self.event(
+                &mut transaction,
+                player_id,
+                "building.ruined",
+                json!({
+                    "building_id": id,
+                    "building": BuildingKind::from_code(kind).map(BuildingKind::name),
+                }),
+            )
+            .await?;
+        }
 
         let mut buildings = load_buildings(&mut transaction, player_id).await?;
         let (refuge_until, refuge_relocations): (Option<DateTime<Utc>>, i32) =
@@ -1149,6 +1303,7 @@ impl WorldService {
                         builder_player_id: Some(player_id),
                         culture: None,
                         damaged: false,
+                        ruined: false,
                         captured_from: None,
                         captured_at: None,
                         tile_resource,
@@ -1169,6 +1324,25 @@ impl WorldService {
                         .find(|building| building.id == building_id)
                     {
                         building.level = item.target_level;
+                    }
+                }
+                QueueKind::Repair => {
+                    let building_id = item
+                        .building_id
+                        .ok_or(EconomyError::Corrupt("repair item without building"))?;
+                    sqlx::query(
+                        "UPDATE buildings SET condition = 'intact', damaged_since = NULL \
+                         WHERE id = $1",
+                    )
+                    .bind(building_id.as_uuid())
+                    .execute(&mut *transaction)
+                    .await?;
+                    if let Some(building) = buildings
+                        .iter_mut()
+                        .find(|building| building.id == building_id)
+                    {
+                        building.damaged = false;
+                        building.ruined = false;
                     }
                 }
                 QueueKind::UpgradeSettlement => {
@@ -1192,6 +1366,7 @@ impl WorldService {
 
             let event_type = match item.kind {
                 QueueKind::UpgradeSettlement => "settlement.upgraded",
+                QueueKind::Repair => "building.repaired",
                 _ => "building.completed",
             };
             self.event(
@@ -1213,6 +1388,32 @@ impl WorldService {
             .iter()
             .map(|building| owned_of(economy, building))
             .collect();
+        // Finished training batches become armies; their upkeep starts when each one finishes.
+        let trained: Vec<(DateTime<Utc>,)> = sqlx::query_as(
+            "SELECT DISTINCT completes_at FROM training_queue \
+             WHERE player_id = $1 AND completes_at <= $2 ORDER BY completes_at",
+        )
+        .bind(player_id.as_uuid())
+        .bind(now)
+        .fetch_all(&mut *transaction)
+        .await?;
+        for (at,) in trained {
+            let at = at.max(stocks[0].updated_at);
+            advance_refuge(
+                economy,
+                level,
+                &owned,
+                upkeep,
+                refuge_until,
+                occupation_penalty,
+                &mut stocks,
+                &mut starving,
+                at,
+            );
+            upkeep += self
+                .complete_training_in(&mut transaction, player_id, at)
+                .await?;
+        }
         let military = &economy.military;
         let interval = TimeDelta::seconds(military.desertion_interval_seconds);
         for _ in 0..1_000 {
@@ -1264,6 +1465,39 @@ impl WorldService {
             .await?;
 
         persist_stocks(&mut transaction, player_id, &stocks).await?;
+
+        // Population grows toward the housing cap (an untracked settlement starts full).
+        let final_derived = economy::derive(
+            economy,
+            level,
+            &buildings
+                .iter()
+                .map(|building| owned_of(economy, building))
+                .collect::<Vec<_>>(),
+            upkeep,
+            refuge_bonus(economy, refuge_until, now) - occupation_penalty,
+        );
+        let (population, population_remainder) = match stored_population {
+            None => (final_derived.population_cap, 0),
+            Some(stored) => economy::grow_population(
+                economy,
+                stored,
+                population_remainder,
+                final_derived.population_cap,
+                final_derived.rates[ResourceKind::Food.index()],
+                starving.is_some(),
+                (now - population_since).num_seconds(),
+            ),
+        };
+        sqlx::query(
+            "UPDATE settlements SET population = $2, population_remainder = $3 WHERE id = $1",
+        )
+        .bind(settlement_id)
+        .bind(population)
+        .bind(population_remainder)
+        .execute(&mut *transaction)
+        .await?;
+
         sqlx::query(
             "UPDATE player_resources SET starving_since = $2 \
              WHERE player_id = $1 AND resource = $3",
@@ -1310,6 +1544,7 @@ impl WorldService {
             refuge_relocations,
             config: self.economy_arc(),
             occupation_penalty,
+            population,
         })
     }
 
@@ -1543,6 +1778,7 @@ impl WorldService {
             stocks,
             population_cap: derived.population_cap,
             population_used: derived.population_used,
+            population: settled.population,
             happiness: derived.happiness,
             production_multiplier_percent: derived.multiplier_percent,
             supply_bonus: derived.supply_bonus,
@@ -1586,7 +1822,9 @@ fn owned_of(config: &EconomyConfig, building: &Building) -> OwnedBuilding {
     OwnedBuilding {
         kind: building.kind,
         level: building.level,
-        output_percent: if building.damaged {
+        output_percent: if building.ruined {
+            0
+        } else if building.damaged {
             config.territory.damaged_output_percent
         } else {
             100
@@ -1732,7 +1970,8 @@ async fn load_buildings(
                 created_at: row.created_at,
                 builder_player_id: row.builder_player_id.map(PlayerId::from_uuid),
                 culture: row.culture,
-                damaged: row.condition == "damaged",
+                damaged: row.condition != "intact",
+                ruined: row.condition == "ruined",
                 captured_from: row.captured_from.map(PlayerId::from_uuid),
                 captured_at: row.captured_at,
                 tile_resource: row.tile_resource.and_then(ResourceKind::from_code),

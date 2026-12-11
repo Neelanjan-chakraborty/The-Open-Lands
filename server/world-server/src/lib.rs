@@ -23,6 +23,7 @@ mod social;
 mod spacetime;
 mod territory;
 mod traffic;
+mod training;
 mod tribute;
 mod vision;
 
@@ -51,6 +52,7 @@ pub use social::DmThreadRow;
 pub use social::{AllianceProposalRow, AllianceRow, Board, ChatRow, ChatTarget, LeaderboardEntry};
 pub use spacetime::{HttpTransport, SpacetimeConfig, SpacetimeSink, Transport, event_args};
 pub use territory::{HomelandView, ProvinceView, ReconcileReport, SiegeRow};
+pub use training::{TrainingBatch, TrainingOutcome};
 pub use tribute::TributeRow;
 pub use vision::{
     IntelEntry, PlayerTag, VisibleArmy, VisibleBuilding, VisibleSettlement, VisibleTile,

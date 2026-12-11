@@ -100,6 +100,8 @@ pub enum EconomyError {
     BuildingBusy,
     #[error("that upgrade is already queued")]
     AlreadyQueued,
+    #[error("that building is not damaged")]
+    NotDamaged,
     #[error("construction item not found")]
     QueueItemNotFound,
     #[error("construction item can no longer be cancelled")]
@@ -135,6 +137,12 @@ pub enum MilitaryError {
     SupplyExceeded,
     #[error("troops are trained in buildings: build a barracks, archery range or stable first")]
     NeedsTrainingBuilding,
+    #[error("the training queue is full")]
+    TrainingQueueFull,
+    #[error("training batch not found")]
+    TrainingBatchNotFound,
+    #[error("armies must both be yours, idle and on the same tile to merge")]
+    CannotMerge,
     #[error("destination is outside the world")]
     InvalidDestination,
     #[error("destination is impassable")]

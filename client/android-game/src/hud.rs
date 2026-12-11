@@ -402,13 +402,13 @@ fn update_chips(
             bar,
             &icons,
             ("economy", "population"),
-            format!("{}/{}", pop.used, pop.capacity),
+            format!("{}/{}", pop.current, pop.capacity),
             if compact.0 {
                 String::new()
             } else {
-                "people".to_owned()
+                format!("{} at work", pop.used)
             },
-            (pop.capacity > 0).then(|| pop.used as f32 / pop.capacity as f32),
+            (pop.capacity > 0).then(|| pop.current as f32 / pop.capacity as f32),
             None,
         );
         let (free, total) = if crew.members.is_empty() {
@@ -466,13 +466,60 @@ fn update_queue(
     let Some(e) = &session.state.economy else {
         return;
     };
+    let training = session
+        .state
+        .training
+        .as_ref()
+        .map_or(&[][..], |t| t.queue.as_slice());
     commands.entity(root).with_children(|strip| {
+        // Training batches: one central queue, each card can be cancelled (refunded).
+        for batch in training {
+            strip
+                .spawn((
+                    Node {
+                        width: Val::Px(200.0),
+                        flex_direction: FlexDirection::Column,
+                        padding: UiRect::all(Val::Px(6.0)),
+                        row_gap: Val::Px(3.0),
+                        ..default()
+                    },
+                    BackgroundColor(PANEL_BG),
+                ))
+                .with_children(|card| {
+                    card.spawn((
+                        Text::new(format!(
+                            "Training {} {} ({})",
+                            batch.troops,
+                            crate::ui::unit_name(batch.kind),
+                            kind_name(batch.building_kind)
+                        )),
+                        TextFont::from_font_size(13.0),
+                        TextColor(INK),
+                    ));
+                    spawn_progress(
+                        card,
+                        "",
+                        batch.starts_at,
+                        batch.completes_at,
+                        Color::srgb(0.85, 0.35, 0.3),
+                    );
+                    crate::ui::button(
+                        card,
+                        Action::CancelTraining(batch.id),
+                        true,
+                        "Cancel",
+                        None,
+                        Val::Percent(100.0),
+                    );
+                });
+        }
         for item in &e.queue {
             let name = item.building_kind.map_or("Town Hall", kind_name);
             let verb = match item.kind {
                 QueueKind::Build => format!("Building {name}"),
                 QueueKind::UpgradeBuilding => format!("Upgrading {name}"),
                 QueueKind::UpgradeSettlement => "Upgrading Town Hall".to_owned(),
+                QueueKind::Repair => format!("Repairing {name}"),
             };
             strip
                 .spawn((

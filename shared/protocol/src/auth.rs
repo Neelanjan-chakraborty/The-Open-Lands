@@ -125,9 +125,20 @@ impl LoginRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthResponse {
+    /// Short-lived access token (Bearer).
     pub token: String,
     pub expires_at: DateTime<Utc>,
     pub player: PlayerProfile,
+    /// Long-lived, single-use: exchange it at `POST /auth/refresh` for a new pair.
+    #[serde(default)]
+    pub refresh_token: Option<String>,
+    #[serde(default)]
+    pub refresh_expires_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RefreshRequest {
+    pub refresh_token: String,
 }
 
 #[cfg(test)]
