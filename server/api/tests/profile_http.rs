@@ -314,7 +314,10 @@ async fn refresh_tokens_rotate_and_a_reused_token_revokes_the_session() {
     )
     .await;
     assert_eq!(status, 200, "{body}");
-    let first = body["refresh_token"].as_str().expect("refresh token").to_owned();
+    let first = body["refresh_token"]
+        .as_str()
+        .expect("refresh token")
+        .to_owned();
 
     // Rotation: a new pair, and the new access token works.
     let (status, body) = call(

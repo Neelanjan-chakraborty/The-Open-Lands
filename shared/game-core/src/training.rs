@@ -11,10 +11,12 @@ use tol_model::UnitKind;
 /// Seconds one batch of `kind` takes in a building of `building_level`.
 #[must_use]
 pub fn batch_seconds(config: &MilitaryConfig, kind: UnitKind, building_level: i32) -> i64 {
-    let per_unit = config.unit(kind).map_or(0, |def| def.train_seconds_per_unit);
+    let per_unit = config
+        .unit(kind)
+        .map_or(0, |def| def.train_seconds_per_unit);
     let base = per_unit * i64::from(config.batch_size);
-    let speedup = (config.training_level_speedup_percent * i64::from(building_level.max(1) - 1))
-        .clamp(0, 75);
+    let speedup =
+        (config.training_level_speedup_percent * i64::from(building_level.max(1) - 1)).clamp(0, 75);
     base * (100 - speedup) / 100
 }
 

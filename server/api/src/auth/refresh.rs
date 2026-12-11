@@ -26,6 +26,9 @@ pub struct Rotated {
     pub issued: Issued,
 }
 
+/// id, family, user, player, expiry, revocation.
+type TokenRow = (Uuid, Uuid, Uuid, Uuid, DateTime<Utc>, Option<DateTime<Utc>>);
+
 #[must_use]
 pub fn hash(token: &str) -> Vec<u8> {
     Sha256::digest(token.as_bytes()).to_vec()
@@ -33,11 +36,7 @@ pub fn hash(token: &str) -> Vec<u8> {
 
 /// 256 random bits (two v4 UUIDs), hex encoded.
 fn mint() -> String {
-    format!(
-        "{}{}",
-        Uuid::new_v4().simple(),
-        Uuid::new_v4().simple()
-    )
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
 
 /// Start a new token family for a fresh sign-in.
@@ -62,7 +61,8 @@ async fn insert(
     let token = mint();
     let id = Uuid::now_v7();
     let expires_at = Utc::now()
-        + TimeDelta::from_std(ttl).map_err(|_| AppError::internal(anyhow::anyhow!("refresh TTL too large")))?;
+        + TimeDelta::from_std(ttl)
+            .map_err(|_| AppError::internal(anyhow::anyhow!("refresh TTL too large")))?;
     sqlx::query(
         "INSERT INTO refresh_tokens (id, family_id, user_id, player_id, token_hash, expires_at) \
          VALUES ($1, $2, $3, $4, $5, $6)",
@@ -86,15 +86,14 @@ pub async fn rotate(
     ttl: std::time::Duration,
 ) -> Result<Rotated, AppError> {
     let mut transaction = pool.begin().await.map_err(AppError::internal)?;
-    let row: Option<(Uuid, Uuid, Uuid, Uuid, DateTime<Utc>, Option<DateTime<Utc>>)> =
-        sqlx::query_as(
-            "SELECT id, family_id, user_id, player_id, expires_at, revoked_at \
+    let row: Option<TokenRow> = sqlx::query_as(
+        "SELECT id, family_id, user_id, player_id, expires_at, revoked_at \
              FROM refresh_tokens WHERE token_hash = $1 FOR UPDATE",
-        )
-        .bind(hash(token))
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(AppError::internal)?;
+    )
+    .bind(hash(token))
+    .fetch_optional(&mut *transaction)
+    .await
+    .map_err(AppError::internal)?;
     let Some((id, family_id, user_id, player_id, expires_at, revoked_at)) = row else {
         return Err(AppError::Unauthorized);
     };

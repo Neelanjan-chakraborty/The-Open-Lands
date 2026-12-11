@@ -270,16 +270,14 @@ fn show_battle(
                             let top = squad.y as f32 / ARENA_H as f32 * ARENA_PX_H - 18.0;
                             let tint = if mine(squad) { MINE } else { THEIRS };
                             field
-                                .spawn((
-                                    Node {
-                                        position_type: PositionType::Absolute,
-                                        left: Val::Px(left),
-                                        top: Val::Px(top),
-                                        flex_direction: FlexDirection::Column,
-                                        align_items: AlignItems::Center,
-                                        ..default()
-                                    },
-                                ))
+                                .spawn((Node {
+                                    position_type: PositionType::Absolute,
+                                    left: Val::Px(left),
+                                    top: Val::Px(top),
+                                    flex_direction: FlexDirection::Column,
+                                    align_items: AlignItems::Center,
+                                    ..default()
+                                },))
                                 .with_children(|token| {
                                     let icon = match squad.kind {
                                         UnitKind::Spearman => "defend",
@@ -384,19 +382,24 @@ fn show_battle(
                                     ..default()
                                 })
                                 .with_children(|row| {
-                                    let mut order = |label: &str, action: realtime::Action, on: bool| {
-                                        button(
-                                            row,
-                                            Action::Battle(BattleClick::Order(squad.kind, action)),
-                                            on,
-                                            label,
-                                            None,
-                                            Val::Px(62.0),
-                                        );
-                                    };
+                                    let mut order =
+                                        |label: &str, action: realtime::Action, on: bool| {
+                                            button(
+                                                row,
+                                                Action::Battle(BattleClick::Order(
+                                                    squad.kind, action,
+                                                )),
+                                                on,
+                                                label,
+                                                None,
+                                                Val::Px(62.0),
+                                            );
+                                        };
                                     order(
                                         "Advance",
-                                        realtime::Action::Order { order: Order::Advance },
+                                        realtime::Action::Order {
+                                            order: Order::Advance,
+                                        },
                                         squad.order != Order::Advance,
                                     );
                                     order(
@@ -406,7 +409,9 @@ fn show_battle(
                                     );
                                     order(
                                         "Retreat",
-                                        realtime::Action::Order { order: Order::Retreat },
+                                        realtime::Action::Order {
+                                            order: Order::Retreat,
+                                        },
                                         squad.order != Order::Retreat,
                                     );
                                     if let Some(target) = target {

@@ -126,11 +126,9 @@ impl WorldService {
         let standing = self
             .standing_troops(&mut settled.transaction, player_id)
             .await?;
-        let in_training = queued
-            .iter()
-            .fold(Troops::default(), |sum, batch| {
-                sum.plus(&Troops::of(batch.kind, batch.troops))
-            });
+        let in_training = queued.iter().fold(Troops::default(), |sum, batch| {
+            sum.plus(&Troops::of(batch.kind, batch.troops))
+        });
         if economy::army_supply(config, &standing.plus(&in_training))
             + economy::army_supply(config, &ordered)
             > config.supply_cap(settled.level)
@@ -244,12 +242,14 @@ impl WorldService {
                 cursor.max(settled.now)
             };
             let completes_at = starts_at + length;
-            sqlx::query("UPDATE training_queue SET starts_at = $2, completes_at = $3 WHERE id = $1")
-                .bind(batch.id)
-                .bind(starts_at)
-                .bind(completes_at)
-                .execute(&mut *settled.transaction)
-                .await?;
+            sqlx::query(
+                "UPDATE training_queue SET starts_at = $2, completes_at = $3 WHERE id = $1",
+            )
+            .bind(batch.id)
+            .bind(starts_at)
+            .bind(completes_at)
+            .execute(&mut *settled.transaction)
+            .await?;
             cursor = completes_at;
         }
 
@@ -406,12 +406,12 @@ async fn queued_batches(
     player_id: PlayerId,
 ) -> Result<Vec<TrainingBatch>, EconomyError> {
     sqlx::query_as::<_, BatchRow>(batch_select!("ORDER BY tq.completes_at, tq.id"))
-    .bind(player_id.as_uuid())
-    .fetch_all(&mut **transaction)
-    .await?
-    .into_iter()
-    .map(BatchRow::into_batch)
-    .collect()
+        .bind(player_id.as_uuid())
+        .fetch_all(&mut **transaction)
+        .await?
+        .into_iter()
+        .map(BatchRow::into_batch)
+        .collect()
 }
 
 fn unit_label(kind: UnitKind) -> &'static str {

@@ -11,7 +11,11 @@ use tol_model::{AxialCoord, BuildingKind, QueueKind, ResourceKind, Troops, UnitK
 use tol_world::{Clock, EconomyError, MilitaryError};
 use uuid::Uuid;
 
-async fn building_at(h: &common::Harness, player: tol_model::PlayerId, kind: BuildingKind) -> AxialCoord {
+async fn building_at(
+    h: &common::Harness,
+    player: tol_model::PlayerId,
+    kind: BuildingKind,
+) -> AxialCoord {
     let snapshot = h.service.economy_snapshot(player).await.unwrap();
     let building = snapshot
         .buildings
@@ -45,7 +49,10 @@ async fn batches_queue_centrally_and_muster_beside_their_own_building() {
         (cav.queue[0].completes_at - cav.queue[0].starts_at).num_seconds(),
         spear_seconds
     );
-    assert!(h.service.list_armies(a.id).await.unwrap().is_empty(), "nothing is instant");
+    assert!(
+        h.service.list_armies(a.id).await.unwrap().is_empty(),
+        "nothing is instant"
+    );
 
     // The first batch finishes: one army, beside the barracks.
     h.warp_to(cav.queue[0].completes_at);
@@ -53,7 +60,11 @@ async fn batches_queue_centrally_and_muster_beside_their_own_building() {
     assert_eq!(armies.len(), 1);
     assert_eq!(armies[0].troops, Troops::of(UnitKind::Spearman, batch));
     let barracks = building_at(&h, a.id, BuildingKind::Barracks).await;
-    assert_eq!(hex::distance(armies[0].coord, barracks), 1, "musters next to its building");
+    assert_eq!(
+        hex::distance(armies[0].coord, barracks),
+        1,
+        "musters next to its building"
+    );
 
     // The scheduler path completes the second one with nobody acting.
     h.warp_to(cav.queue[1].completes_at);
@@ -87,7 +98,10 @@ async fn the_queue_is_bounded_counts_supply_and_refunds_on_cancel() {
     let cap = h.military.supply_cap(1);
     let fits = cap / i64::from(h.military.batch_size);
     let fits = i32::try_from(fits.min(h.military.training_slots(1))).unwrap();
-    h.service.train(a.id, UnitKind::Spearman, fits).await.unwrap();
+    h.service
+        .train(a.id, UnitKind::Spearman, fits)
+        .await
+        .unwrap();
     let full = h.service.train(a.id, UnitKind::Spearman, 1).await;
     assert!(
         matches!(
@@ -197,11 +211,7 @@ async fn a_neglected_damaged_building_falls_into_ruin_and_can_be_repaired() {
         Err(MilitaryError::NeedsTrainingBuilding)
     ));
 
-    let farm = snapshot
-        .buildings
-        .iter()
-        .find(|b| !b.damaged)
-        .map(|b| b.id);
+    let farm = snapshot.buildings.iter().find(|b| !b.damaged).map(|b| b.id);
     if let Some(intact) = farm {
         assert!(matches!(
             h.service.queue_repair(a.id, intact).await,
@@ -236,7 +246,10 @@ async fn population_grows_toward_new_housing_over_time() {
     let a = h.open_player().await;
     h.set_amounts(a.id, 5_000, 5_000, 5_000, 5_000).await;
     let start = h.service.economy_snapshot(a.id).await.unwrap();
-    assert_eq!(start.population, start.population_cap, "a new settlement starts full");
+    assert_eq!(
+        start.population, start.population_cap,
+        "a new settlement starts full"
+    );
 
     // More housing: people arrive over hours, not at once.
     sqlx::query("UPDATE settlements SET population = population - 4 WHERE player_id = $1")
@@ -250,7 +263,10 @@ async fn population_grows_toward_new_housing_over_time() {
     h.clock.advance(TimeDelta::hours(6));
     let later = h.service.economy_snapshot(a.id).await.unwrap();
     if food > 0 {
-        assert!(later.population > low.population, "people move in while food is positive");
+        assert!(
+            later.population > low.population,
+            "people move in while food is positive"
+        );
     }
     assert!(later.population <= later.population_cap);
 }

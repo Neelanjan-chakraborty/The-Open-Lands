@@ -855,8 +855,8 @@ impl Default for EconomyConfig {
             builders_per_level: default_builders_per_level(),
             cancel_refund_percent: 50,
             population_growth_percent_per_hour: default_population_growth_percent(),
-            starvation_population_loss_percent_per_hour:
-                default_starvation_population_loss_percent(),
+            starvation_population_loss_percent_per_hour: default_starvation_population_loss_percent(
+            ),
             military: MilitaryConfig::default(),
             refuge: RefugeConfig::default(),
             territory: TerritoryConfig::default(),

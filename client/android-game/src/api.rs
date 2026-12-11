@@ -329,7 +329,11 @@ impl Api {
     }
 
     /// Show a made-up battle (`TOL_BATTLE=1`).
-    pub fn battle_mock(&self, side: tol_core::realtime::Side, snapshot: tol_core::realtime::Snapshot) {
+    pub fn battle_mock(
+        &self,
+        side: tol_core::realtime::Side,
+        snapshot: tol_core::realtime::Snapshot,
+    ) {
         if let Ok(mut b) = self.battle.lock() {
             b.battle = Some((uuid::Uuid::nil(), side));
             b.snapshot = Some(snapshot);

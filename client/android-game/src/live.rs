@@ -122,7 +122,10 @@ fn baked() -> Option<Config> {
 }
 
 fn config() -> Option<Config> {
-    LINK.lock().ok().and_then(|slot| slot.clone()).or_else(baked)
+    LINK.lock()
+        .ok()
+        .and_then(|slot| slot.clone())
+        .or_else(baked)
 }
 
 pub struct LivePlugin;

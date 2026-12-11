@@ -17,8 +17,8 @@ pub mod province;
 pub mod realtime;
 pub mod rules;
 pub mod territory;
-pub mod training;
 pub mod traffic;
+pub mod training;
 pub mod visual;
 pub mod worldgen;
 

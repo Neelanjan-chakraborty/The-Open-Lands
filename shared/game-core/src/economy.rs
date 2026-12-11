@@ -420,15 +420,20 @@ mod tests {
     fn population_grows_toward_the_cap_and_stops_there() {
         let (one_hour, _) = grow_population(&EconomyConfig::default(), 10, 0, 30, 5, false, 3_600);
         assert_eq!(one_hour, 14);
-        let (later, _) = grow_population(&EconomyConfig::default(), 10, 0, 30, 5, false, 30 * 3_600);
+        let (later, _) =
+            grow_population(&EconomyConfig::default(), 10, 0, 30, 5, false, 30 * 3_600);
         assert_eq!(later, 29, "approaches the cap");
         // Two half-hour settles land where one hour does.
         let (half, rest) = grow_population(&EconomyConfig::default(), 10, 0, 30, 5, false, 1_800);
-        let (twice, _) = grow_population(&EconomyConfig::default(), half, rest, 30, 5, false, 1_800);
+        let (twice, _) =
+            grow_population(&EconomyConfig::default(), half, rest, 30, 5, false, 1_800);
         assert_eq!(twice, one_hour);
         let (no_food, _) = grow_population(&EconomyConfig::default(), 10, 0, 30, 0, false, 3_600);
         assert_eq!(no_food, 10);
-        assert_eq!(grow_population(&EconomyConfig::default(), 40, 0, 30, 5, false, 1).0, 30);
+        assert_eq!(
+            grow_population(&EconomyConfig::default(), 40, 0, 30, 5, false, 1).0,
+            30
+        );
     }
 
     #[test]

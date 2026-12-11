@@ -239,8 +239,12 @@ pub async fn refresh_session(
     State(state): State<AppState>,
     Json(request): Json<RefreshRequest>,
 ) -> Result<Json<AuthResponse>, AppError> {
-    let rotated =
-        refresh::rotate(&state.pool, &request.refresh_token, state.config.refresh_ttl).await?;
+    let rotated = refresh::rotate(
+        &state.pool,
+        &request.refresh_token,
+        state.config.refresh_ttl,
+    )
+    .await?;
     let player = load_profile(&state.pool, PlayerId::from_uuid(rotated.player_id)).await?;
     let (token, expires_at) = jwt::issue(
         &state.config.jwt_secret,
