@@ -378,8 +378,9 @@ fn showcase(
     let tile = |dq: i32, dr: i32| tile_pos((start.0.q + dq, start.0.r + dr));
     let mut zones = Vec::new();
     // every kind, built, each in its own player colour; a second row shows one building through all its states
-    for kind in 0..7_i16 {
-        let at = tile(2 * (kind as i32 - 3), 0);
+    let kinds = i16::try_from(art.building_kind_count()).unwrap_or(0);
+    for kind in 0..kinds {
+        let at = tile(2 * (i32::from(kind) - i32::from(kinds) / 2), 0);
         art::spawn_building(
             &mut commands,
             &art,

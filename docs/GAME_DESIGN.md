@@ -90,7 +90,7 @@ Anti-cheat requirements:
 
 ### Phase IV implementation
 
-Balance lives in `MilitaryConfig` (`shared/game-config`) and can be overridden through `ECONOMY_CONFIG_PATH` (the `military` key is optional in older files). Combat math is in `tol-core::combat`, routing in `tol-core::pathfinding`, orchestration in `server/world-server/src/military.rs`. See `docs/API.md` for the rules table. Sieges (three breaches within 24 hours topple a capital, which becomes a refugee camp with comeback bonuses; see `docs/API.md`) and hunger desertion (10% per hour while food is empty) are in. Not yet in: alliances and shared vision, merging armies, and real-time battles.
+Balance lives in `MilitaryConfig` (`shared/game-config`) and can be overridden through `ECONOMY_CONFIG_PATH` (the `military` key is optional in older files). Combat math is in `tol-core::combat`, routing in `tol-core::pathfinding`, orchestration in `server/world-server/src/military.rs`. See `docs/API.md` for the rules table. Sieges (three breaches within 24 hours topple a capital, which becomes a refugee camp with comeback bonuses; see `docs/API.md`) and hunger desertion (10% per hour while food is empty) are in. Alliances, shared vision, army merging (`POST /armies/{id}/merge`) and real-time battles came later and are in.
 
 ## Land, homelands and kingdoms (Phase -5)
 
@@ -133,26 +133,14 @@ Long term: control a kingdom, shape the map's political structure, and compete f
 
 Progression should reward planning and geography, not repetitive tapping. Timers create pacing; decisions create advantage.
 
-## Phase I scope
+## Current scope
 
-Implemented now:
-
-- Persistent world registry and deterministic terrain.
-- Chunk materialization and tile reads.
-- Account creation, login, player profile, and starting resources.
-- Settlement founding with server-selected or explicit locations.
-- Protected starting territory and adjacent tile claims paid in gold.
-- Append-only ownership ledger and gameplay events.
-- Scheduler for protection expiry, counts, and event retention.
-- Client title scene and hex backdrop.
-
-Not yet implemented:
-
-- Population growth over time, demolition, and building effects beyond those listed.
-- Alliances, chat, leaderboards, and real-time battles.
-- Client authentication, map interaction, and live streaming.
-
-Phases III (economy, buildings), IV (armies, movement, combat) and -5 (homelands, provinces, sieges, kingdoms, chronicle) are implemented. Phase V (chat, alliances, leaderboards, real-time battles) is implemented on top of it. Phase VI is the client.
+Everything in Phases I–VII is implemented: the persistent world and deterministic terrain; accounts, guest sign-in and
+Google Play Games linking; settlements, claims and hives; the lazily settled economy with buildings, upgrades, repairs
+and population growth; batch training, armies, marching, merging and deterministic battles (headless or live); homelands,
+provinces, sieges and kingdoms; chat, alliances, leaderboards, tribute, policies, outposts, shared vision and combat
+history; the chronicle; and the Bevy client for desktop and Android. Not built: per-account phases beyond the first
+(names, profile, achievements), and a measured Android performance pass.
 
 ## Land, props and paths
 
@@ -173,4 +161,12 @@ Capitals are founded on starter camps, a lattice of sites 14 tiles apart, each w
 
 ## Builders and training buildings
 
-The Town Hall produces builders, never troops. The number of builders is how many constructions or upgrades can run at once: `max_queue_items` (2) at settlement level 1, plus `builders_per_level` (1) for each level above. Troops come from buildings that builders construct: Barracks (spearmen), Archery Range (archers) and Stable (cavalry); an Outpost only adds militia. A damaged or unfinished training building cannot train. Training is still instant apart from the recruit cooldown, supply cap and cost; per-building training queues and level bonuses are not built yet. Their art is borrowed from the Outpost, Storehouse and Lumberyard until modelled.
+The Town Hall produces builders, never troops. The number of builders is how many constructions or upgrades can run at once: `max_queue_items` (2) at settlement level 1, plus `builders_per_level` (1) for each level above. Troops come from buildings that builders construct: Barracks (spearmen), Archery Range (archers) and Stable (cavalry); an Outpost only adds militia. A damaged or unfinished training building cannot train. Troops are trained in **batches** (`batch_size`, 5) through **one central training queue** per player: each batch takes one queue slot (`max_training_batches`, 4, plus one per settlement level above 1), batches run one after another, and a batch is trained by the player's best intact building of its kind (10% faster per building level above 1). The cost is paid when the batch is queued and refunded in full if it is cancelled; queued troops count against the supply cap. A finished batch becomes an army standing **next to the building that trained it**. Armies on the same tile can be merged. Each training building has its own art (six states, team colour, logo slot).
+
+## Population
+
+People live in the settlement and grow toward its housing cap (settlement base plus houses): each hour, while food production is positive, the population closes `population_growth_percent_per_hour` (20%) of the gap; while the food store is empty, `starvation_population_loss_percent_per_hour` (5%) leave. Buildings employ workers from the people who live there, so new housing pays off over hours, not at once. A settlement that has never been tracked starts full.
+
+## Damage, ruin and repair
+
+A building on captured land is damaged (half output). Left damaged for `ruin_after_hours` (48) it falls into ruin: no output, no training, drawn burnt. Repair is a construction item that needs a builder; it costs `repair_cost_percent` (50%) of the building's current level, or `ruined_repair_cost_percent` (100%) for a ruin, and restores the building to intact.

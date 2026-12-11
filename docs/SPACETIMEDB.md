@@ -99,12 +99,12 @@ Native probe (same SDK, `tol-stdb-client/src/bin/probe.rs`, run via `adb shell`)
 | Probe CPU / RAM | ≈ 0.8–1.2% of one core, ≈ 5 MB RSS |
 | App CPU / RAM | ≈ 60% of one core, ≈ 443 MB PSS, identical with and without live updates (Bevy rendering dominates; the SDK is not the cost) |
 
-Dev builds bake the connection into the APK at compile time (`TOL_LIVE_URL`, `TOL_LIVE_DB`, `TOL_LIVE_PLAYER`, `TOL_LIVE_EXPIRES`, `TOL_LIVE_MAC`); production must call `POST /api/v1/mirror/link` instead. `scripts/stdb-device-driver.py` seeds and streams test state into the throwaway test database.
+The client asks for its link with `POST /api/v1/mirror/link` after sign-in (again before it expires, and at most every five minutes when the server has no mirror). Dev builds may still bake one into the APK at compile time (`TOL_LIVE_URL`, `TOL_LIVE_DB`, `TOL_LIVE_PLAYER`, `TOL_LIVE_EXPIRES`, `TOL_LIVE_MAC`); a link from the server wins. `scripts/stdb-device-driver.py` seeds and streams test state into the throwaway test database.
 
 ## Not verified / limitations
 
 - Tested on one device on a home Wi-Fi LAN only: no cellular, no captive/guest networks, no battery measurement, no long-duration soak, release (non-debug) APK not measured.
-- The app does not yet fetch its link from the API (baked at build time) and only draws ownership tints and a status line; it does not mutate anything. Vision *rules* (sight radius) remain server-side in PostgreSQL, the mirror only shares what allies grant.
+- The app only draws ownership tints and a status line from the mirror; it does not mutate anything. Vision *rules* (sight radius) remain server-side in PostgreSQL, the mirror only shares what allies grant.
 - Resources are mirrored by snapshot (seconds to minutes stale), not per change.
 - `applied_event` grows without bound (no pruning yet); `identity_link` rows are not revoked when a player is deleted.
 - The module admin is "first caller of `configure`": call it immediately after publishing.

@@ -141,6 +141,7 @@ The player's capital. Phase 2 allows one settlement per player.
 | `level` INTEGER | Starts at 1; `CHECK (level <= 10)`; raised by settlement upgrades |
 | `siege_breaches`, `last_breach_at` | **Deprecated** since Phase -5 (capitals are no longer conquered); kept for history, never written |
 | `founded_at` TIMESTAMPTZ | Founding time |
+| `population` BIGINT, `population_remainder` BIGINT | People living there (migration 0024) and the fraction of a person in millionths; NULL until the first settle, which sets it to the housing cap |
 
 Founding also grants and protects the surrounding claimable tiles and inserts their ledger rows.
 
@@ -170,8 +171,10 @@ Completed buildings. `tile_id` is unique, so a tile holds at most one building.
 | `id` UUID PK | UUID v7 |
 | `world_id`, `player_id`, `settlement_id` | Scope FKs |
 | `tile_id` BIGINT FK UNIQUE | Occupied tile |
-| `kind` SMALLINT | `BuildingKind` code (0 farm … 5 storehouse) |
+| `kind` SMALLINT | `BuildingKind` code (0 farm … 6 outpost, 7 barracks, 8 archery range, 9 stable) |
 | `level` INTEGER | `>= 1` |
+| `condition` TEXT | `intact`, `damaged` (half output) or `ruined` (no output) |
+| `damaged_since` TIMESTAMPTZ | When it became damaged (migration 0023); after `ruin_after_hours` the settle step ruins it. Cleared by a repair |
 
 ### `construction_queue`
 
@@ -179,7 +182,7 @@ Pending, completed, and cancelled construction items. `cost` stores the charged 
 
 | Column | Notes |
 | --- | --- |
-| `kind` TEXT | `build`, `upgrade_building`, `upgrade_settlement` |
+| `kind` TEXT | `build`, `upgrade_building`, `upgrade_settlement`, `repair` (migration 0023) |
 | `building_kind`, `building_id`, `tile_id` | Target; nullable by kind |
 | `target_level` INTEGER | Level reached on completion |
 | `cost` JSONB | `{food, wood, stone, gold}` charged at queue time |
@@ -202,6 +205,29 @@ Pending, completed, and cancelled construction items. `cost` stores the charged 
 | `ready_at` | Cooldown: no new order before this instant |
 
 Partial indexes cover idle armies by tile (defenders) and moving armies by `arrives_at` (due arrivals).
+
+### `training_queue` (migration 0022)
+
+One row per training batch in a player's central queue. Batches run back to back; a due batch is deleted and becomes an `armies` row beside its building inside the settle step (lock order: resources → settlement → construction queue → training queue → armies).
+
+| Column | Notes |
+| --- | --- |
+| `id` UUID PK, `world_id`, `player_id` | Scope |
+| `building_id` UUID FK | The training building (cascade: a demolished building drops its batches) |
+| `unit_kind` SMALLINT | 0 spearman, 1 archer, 2 cavalry |
+| `troops` INTEGER | Batch size at queue time |
+| `cost` JSONB | Charged at queue time, refunded in full on cancel |
+| `starts_at`, `completes_at` | Game-clock schedule |
+
+### `refresh_tokens` (migration 0025)
+
+| Column | Notes |
+| --- | --- |
+| `id` UUID PK, `family_id` UUID | A family is one sign-in; rotation keeps the family |
+| `user_id`, `player_id` | Owner |
+| `token_hash` BYTEA UNIQUE | SHA-256 of the token; the token itself is never stored |
+| `expires_at`, `revoked_at` | Lifetime; reuse of a revoked token revokes the family |
+| `replaced_by` UUID | The token this one was rotated into |
 
 ### `battles`
 

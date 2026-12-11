@@ -264,21 +264,6 @@ impl Art {
                 },
             );
         }
-        // The training buildings (codes 7-9) borrow another building's art until their own is modelled.
-        for (name, like) in [
-            ("barracks", "outpost"),
-            ("archery_range", "storehouse"),
-            ("stable", "lumberyard"),
-        ] {
-            if art.building_kinds.iter().any(|k| k == name) {
-                continue;
-            }
-            art.building_kinds.push(name.to_string());
-            if let Some(b) = art.buildings.get(like).cloned() {
-                art.buildings.insert(name.to_string(), b);
-            }
-        }
-
         // The worker's actions (see tools/art/build_worker_actions.py): each is three strips and a meta entry.
         let actions: HashMap<String, WorkerActionMeta> =
             serde_json::from_str(include_str!("../assets/anim/worker_actions.json"))
@@ -335,6 +320,11 @@ impl Art {
         self.terrain
             .iter()
             .map(|(name, (handles, _))| (*name, handles))
+    }
+
+    /// How many building kinds have art (index = the server's building kind code).
+    pub fn building_kind_count(&self) -> usize {
+        self.building_kinds.len()
     }
 
     pub fn sprite(&self, name: &str) -> Option<&AtlasSprite> {

@@ -14,12 +14,16 @@ tools/art/rebuild_clips.py (unclipped, one shared scale), which reads the `sourc
   6. resample the loop to N frames, write the strip + a diagnostics report
 
 Run with the art venv:
-  art-src/.venv/bin/python tools/art/video_to_loop.py <video.mp4> <out_name> [frames=8] [height=160] [--min-stride N] [--no-zoom]
+  art-src/.venv/bin/python tools/art/video_to_loop.py <video.mp4> <out_name> [frames=8] [height=160] [--min-stride N] [--no-zoom] [--period legs|whole-body]
 
   --min-stride N   shortest gait period (frames) to consider. Wheeled units (carts, wagons) otherwise
                    lock onto the wheel rotation (~12-24 frames) instead of the walking stride; use ~30.
   --no-zoom        skip the rigid-body zoom tracking. Use for groups (donkey + cart + people), where the
                    "one rigid character" assumption fails and reports a false zoom.
+  --period whole-body
+                   find the loop length from the whole silhouette instead of the legs. Use for attacks and
+                   other actions done standing still (legs stay planted; the strike is arms + weapon). Also
+                   reports the strike amplitude so a take with no clear strike is easy to spot.
 """
 import json, os, sys
 import cv2
@@ -109,6 +113,9 @@ def _flag(name, default=None):
 if __name__ == "__main__":
     MIN_STRIDE = _flag("--min-stride", 0)
     NO_ZOOM = _flag("--no-zoom")
+    PERIOD = _flag("--period", "legs")
+    if PERIOD not in ("legs", "whole-body"):
+        sys.exit("--period must be legs or whole-body")
     video, name = sys.argv[1], sys.argv[2]
     n_out = int(sys.argv[3]) if len(sys.argv) > 3 else 8
     height = int(sys.argv[4]) if len(sys.argv) > 4 else 160
@@ -155,7 +162,10 @@ if __name__ == "__main__":
     jit = np.hypot(*(cent - anchor).T)
     print(f"torso wobble about its smoothed path (bob + sway): mean {jit.mean():.1f}px, max {jit.max():.1f}px (character is ~{np.median(body_h):.0f}px tall)")
     arr = np.stack([np.asarray(f.getchannel("A")).astype(np.float32) / 255 for f in norm])
-    legs = arr[:, int(arr.shape[1] * 0.70):, :]  # lower body only
+    if PERIOD == "whole-body":
+        legs = arr  # the whole silhouette: an attack is arms + weapon, the legs stay planted
+    else:
+        legs = arr[:, int(arr.shape[1] * 0.70):, :]  # lower body only
 
     # 3. gait period: smallest-error shift in a plausible range (0.5s .. 2.5s)
     lo, hi = max(int(0.5 * fps), MIN_STRIDE), int(2.5 * fps)
@@ -174,6 +184,11 @@ if __name__ == "__main__":
     print(f"loop start frame {s0}, wrap error {errs[s0]:.4f} (median over starts {np.median(errs):.4f})")
 
     # 6. resample the loop
+    if PERIOD == "whole-body":
+        ref = arr[s0]
+        amp = [float(np.abs(arr[s0 + k] - ref).mean()) for k in range(period)]
+        print(f"strike amplitude (silhouette change vs loop start): peak {max(amp):.4f} at {int(np.argmax(amp))}/{period} frames; "
+              f"typical adjacent-frame step {base:.4f}")
     idx = [s0 + round(i * period / n_out) for i in range(n_out)]
     loop = [norm[i] for i in idx]
     box = None

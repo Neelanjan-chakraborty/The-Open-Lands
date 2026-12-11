@@ -199,6 +199,34 @@
 
 **Context:** The client has art for six building states (foundation, under construction, built, burning, broken, burnt to the ground) but the server only knew kind and level.
 
-**Decision:** State is never stored twice. The `mirror_building` view (migration 0017) derives it: a pending `build` item in `construction_queue` is a `constructing` entity (its own mirror row, id = the queue item, with `since_us`/`until_us`; the client shows a foundation for the first 40% and the rising frame after that), an open `live_battles` row whose `ctx.dest` is the building's tile makes it `fire`, `condition = 'ruined'` is `burnt`, `'damaged'` is `broken`, else `built`. Triggers re-emit the building when the queue item changes and when a battle opens or finishes on its tile. `ruined` is a supported condition, but **no game rule sets it yet**: ruining a building (and repairing one) is a gameplay decision still to be made.
+**Decision:** State is never stored twice. The `mirror_building` view (migration 0017) derives it: a pending `build` item in `construction_queue` is a `constructing` entity (its own mirror row, id = the queue item, with `since_us`/`until_us`; the client shows a foundation for the first 40% and the rising frame after that), an open `live_battles` row whose `ctx.dest` is the building's tile makes it `fire`, `condition = 'ruined'` is `burnt`, `'damaged'` is `broken`, else `built`. Triggers re-emit the building when the queue item changes and when a battle opens or finishes on its tile. `ruined` is set by the neglect rule of ADR-030.
 
 **Consequences:** The client needs no extra API; the mirror stays disposable and reconcilable (the digest covers the new fields). Old events without a state are read as `built`. Rolling back is `database/rollbacks/0017_down.sql`.
+
+## ADR-028: Lightyear removed; real-time stays on plain WebSockets
+
+**Context:** Lightyear 0.31 was pinned in the workspace for a future netcode layer and never used. Live battles run on the server (`tol-core::realtime`, 20 ticks/s) and stream snapshots over `/battles/live/ws`; the world presence channel is `/live/world`.
+
+**Decision:** Remove the dependency. Clients send intents and draw server snapshots; nothing is predicted client-side.
+
+**Consequences:** Smaller dependency surface and build. If client-side prediction is ever needed it is a new decision.
+
+## ADR-029: Short access tokens with rotating refresh tokens
+
+**Context:** Access JWTs lived 7 days and could not be revoked.
+
+**Decision:** Access tokens default to 1 hour. Sign-in also returns an opaque 256-bit refresh token, stored only as a SHA-256 hash in `refresh_tokens`. `POST /auth/refresh` rotates it (single use); presenting a rotated token revokes its whole family (theft detection, also used when two refreshes race). `POST /auth/logout` revokes the family. JWTs stay stateless, so revocation takes effect within one access lifetime.
+
+**Consequences:** The client keeps the refresh token in its guest file and refreshes before falling back to the password. No per-request database lookup for auth.
+
+## ADR-030: Training batches, ruin by neglect, and stored population
+
+**Context:** Training was instant, damaged buildings never changed, and population was only a derived cap.
+
+**Decision:**
+- Training is a central per-player queue of batches (`training_queue`): one slot per batch, back to back, cost paid up front, supply counted while queued; a due batch becomes an army beside its own building in the settle step (and from the scheduler). Instant `recruit`/`reinforce` remain only as service methods for tests and tools; their routes are gone. Idle armies on one tile can merge.
+- A building damaged for `ruin_after_hours` becomes `ruined` (no output, no training). Repair is a `repair` construction item, so it needs a builder.
+- `settlements.population` grows toward housing with an exact exponential (independent of how often a player is settled) while food production is positive and shrinks while starving; workers come from it.
+
+**Consequences:** Lazy settle stays the single place time-based state changes, keeping results independent of polling. Existing settlements start with full population, so no one loses workers on upgrade.
+

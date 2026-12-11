@@ -67,7 +67,7 @@ Returns `200 OK` when the API can reach PostgreSQL. No authentication.
 
 ### `POST /api/v1/auth/register`
 
-Creates a user and their first player in the default world, creates the starting resource inventory, then returns an access token.
+Creates a user and their first player in the default world, creates the starting resource inventory, then returns an access token and a refresh token.
 
 Request:
 
@@ -90,7 +90,9 @@ Response `200`:
 ```json
 {
   "token": "<jwt>",
-  "expires_at": "2026-12-12T12:00:00Z",
+  "expires_at": "2026-12-05T13:00:00Z",
+  "refresh_token": "<64 hex characters>",
+  "refresh_expires_at": "2027-01-04T12:00:00Z",
   "player": {
     "player_id": "0198...",
     "user_id": "0198...",
@@ -120,6 +122,14 @@ Request:
 Response is the same `AuthResponse` as registration. Login updates `last_active_at`.
 
 Errors: `401 INVALID_CREDENTIALS`, `422 VALIDATION_FAILED`, `429 RATE_LIMITED`.
+
+### `POST /api/v1/auth/refresh`
+
+`{ "refresh_token": "..." }` → a new `AuthResponse` (new access token **and** new refresh token; the old refresh token is spent). Presenting a refresh token that was already rotated is treated as theft: every token of that sign-in (its *family*) is revoked and the call fails. Errors: `401 UNAUTHORIZED` (unknown, expired, revoked or reused).
+
+### `POST /api/v1/auth/logout`
+
+`{ "refresh_token": "..." }` → `204`. Revokes the token's family; idempotent. Access tokens already issued stay valid until they expire (`JWT_TTL_SECONDS`, default 1 hour).
 
 ### Authorization header
 
@@ -368,7 +378,8 @@ Rules:
 
 - Buildings: `farm`, `lumberyard`, `quarry`, `market`, `house`, `storehouse`; levels 1–3. One building per owned land tile; the settlement tile is reserved.
 - At most 2 pending construction items per player. Cost is deducted atomically at queue time.
-- Workers: each building consumes workers from the population cap (settlement base + houses). Pending items reserve their workers.
+- Population: `capacity` is housing (settlement base + houses); `current` people live there and grow toward it (20% of the gap per hour while food production is positive, −5% per hour while starving). Each building employs workers from `current`; pending items reserve theirs. `free = current − used`.
+- Repair: a damaged building (half output) falls into ruin (no output, `ruined: true`) after 48 hours. `POST /buildings/{id}/repair` queues a `repair` item (needs a builder) costing 50% of its level's cost, 100% for a ruin; `409 NOT_DAMAGED` for an intact building.
 - Happiness (0–100) scales production from 50% to 110%. It falls with overcrowding and food shortfall.
 - Settlement levels 1–5. Upgrading needs gold/wood/stone, a count of completed buildings, and no pending settlement upgrade. Higher levels raise storage, population, and supply range.
 - Cancelling a pending item refunds 50% of its cost (rounded down, clamped to capacity). Completed items cannot be cancelled.
@@ -381,7 +392,7 @@ Shared response `economy` object:
   "settlement_level": 1,
   "max_settlement_level": 5,
   "resources": [ { "resource": "food", "amount": 250, "capacity": 1000, "production_per_hour": 44, "updated_at": "..." } ],
-  "population": { "capacity": 6, "used": 2, "free": 4 },
+  "population": { "capacity": 6, "used": 2, "free": 3, "current": 5 },
   "happiness": 100,
   "production_multiplier_percent": 110,
   "supply_bonus": 0,
@@ -398,8 +409,8 @@ Shared response `economy` object:
 | `DELETE /api/v1/buildings/{id}` | Demolish a completed building (50% refund of everything spent on it). `409 BUILDING_BUSY` while it has construction in progress |
 | `POST /api/v1/buildings` | Queue a build: `{ "kind": "farm", "q": 1, "r": 2 }` → `201 { "item", "economy" }` |
 | `POST /api/v1/buildings/{id}/upgrade` | Queue a building upgrade → `201 { "item", "economy" }` |
+| `POST /api/v1/buildings/{id}/repair` | Queue a repair of a damaged or ruined building → `201 { "item", "economy" }` |
 | `POST /api/v1/buildings/{id}/move` | Put a finished building on another tile of your land: `{ "q", "r" }` → the economy snapshot. Same placement rules as a new building; free; refused (`409`) for outposts or a building being upgraded |
-| `POST /api/v1/buildings/{id}/move` | Put a finished building on another tile of your land: `{ "q", "r" }` → the economy snapshot. Same placement rules as a new building, free; `409` for an outpost or a building being upgraded |
 | `POST /api/v1/settlements/me/upgrade` | Queue a settlement upgrade → `201 { "item", "economy" }` |
 | `POST /api/v1/settlements/me/relocate` | **Superseded.** A homeland is permanent and fixed, so this always answers `409 HOMELAND_FIXED` (kept for client compatibility) |
 | `GET /api/v1/construction` | Pending queue |
@@ -416,7 +427,8 @@ Rules:
 - Refuge (comeback help): after a real loss (a province captured, or a homeland occupation ending) the player keeps everything they own and receives, once per 7-day window: a care package (150 food, 150 wood, 100 stone, 100 gold, limited by storage), a free "Refugee Guard" of 6 spearmen if army supply allows, +50% production, 50% cheaper and faster construction, and 50% cheaper land claims. A lost province also protects the player's remaining tiles for 48 hours. `GET /economy` shows `refuge_until`.
 - Hunger: the food bill is paid from the stockpile. While the food store is empty and the net rate is negative, 10% of every army (at least one soldier per unit type) deserts each hour, until the bill is covered. Deserters are logged as `army.deserted` events.
 - Units: `spearman` (6 atk / 10 def), `archer` (10 / 5), `cavalry` (14 / 8, twice the speed, 2 supply). Each costs resources and eats food every hour; the food rate shown in the economy is net of army upkeep and may be negative.
-- Supply cap: `12 + 8 × settlement level`, counted across all of a player's armies.
+- Supply cap: `12 + 8 × settlement level`, counted across all of a player's armies **and queued training batches**.
+- Training: troops are never instant. Batches run one at a time from a central queue; a batch takes `train_seconds_per_unit × batch_size` seconds (spearman 12 s, archer 18 s, cavalry 30 s per unit), 10% less per level of the training building above 1. A finished batch becomes an army (named after its unit, e.g. `Spearmen 3F2A`) on the first free passable tile next to its building; `GET /armies`, every economy read and the scheduler complete due batches.
 - Troops are trained in buildings: every unit kind in an order needs a finished, undamaged Barracks (spearmen), Archery Range (archers) or Stable (cavalry); otherwise `409 NEEDS_TRAINING_BUILDING`. The Town Hall trains builders only. Recruits appear at the settlement. Reinforcement only works for an idle army standing on the settlement tile. Both set a short `ready_at` cooldown.
 - Movement: one order per idle, ready army, to a land tile within 12 hexes. Cost uses A\* over deterministic terrain (mountains and swamps are slow, water is impassable); speed is the slowest unit in the army; `arrives_at = now + route time`.
 - Arrival: an unowned or own tile stations the army (and records *intel* on that province). Hostile land needs an **active war** with its owner, otherwise the army is repelled; protected land also repels. Otherwise a battle is fought against the owner's idle armies on that tile, plus free militia and fortification on a homeland settlement tile. Enemy armies standing on land that is not theirs can also be fought (this is how an occupier is beaten) when the two sides are at war.
@@ -426,8 +438,10 @@ Rules:
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /api/v1/armies` | The player's armies |
-| `POST /api/v1/armies` | Recruit: `{ "name": "Vanguard", "troops": { "spearmen": 4, "archers": 0, "cavalry": 0 } }` → `201 { "army", "economy" }` |
-| `POST /api/v1/armies/{id}/reinforce` | `{ "troops": {...} }` → `{ "army", "economy" }` |
+| `POST /api/v1/training` | Queue training batches: `{ "kind": "spearman", "batches": 2 }` → `201 { "queue", "slots", "economy" }`. Each batch is `batch_size` (5) troops and one queue slot; errors `409 NEEDS_TRAINING_BUILDING`, `409 TRAINING_QUEUE_FULL`, `409 SUPPLY_EXCEEDED` |
+| `GET /api/v1/training` | The central training queue: `{ "queue": [ { "id", "building_id", "building_kind", "q", "r", "kind", "troops", "cost", "starts_at", "completes_at" } ], "slots", "economy" }` |
+| `DELETE /api/v1/training/{id}` | Cancel a batch (full refund; later batches move up) → the queue |
+| `POST /api/v1/armies/{id}/merge` | `{ "into": "<army id>" }`: fold an idle army into another idle army of yours on the same tile → `{ "army" }`; `409 CANNOT_MERGE` otherwise |
 | `POST /api/v1/armies/{id}/move` | `{ "q": 3, "r": 4 }` → `{ "army" }` with `status: "moving"` and `arrives_at` |
 | `DELETE /api/v1/armies/{id}` | Disband an idle army → `{ "army_id", "economy" }` |
 | `GET /api/v1/battles?limit=20` | Reports where the player attacked or defended |

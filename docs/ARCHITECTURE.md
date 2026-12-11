@@ -24,7 +24,7 @@ Scheduler ──SQLx──> PostgreSQL
 
 | Component | Responsibility |
 | --- | --- |
-| `tol-client` | Bevy application, desktop and Android rendering, future API client |
+| `tol-client` | Bevy application (desktop and Android): rendering, HUD and cards, REST client, world and live-battle WebSockets |
 | `tol-api` | HTTP surface, authentication, player-facing world reads |
 | `tol-world` | World registry, chunk materialization, tile access |
 | `tol-scheduler` | Periodic maintenance: protection expiry, event retention, stats |
@@ -74,7 +74,7 @@ On startup the API and scheduler run embedded migrations, then `ensure_world`. I
 - Passwords are hashed with Argon2id using a random per-password salt.
 - Hashing and verification run on a blocking thread so they cannot stall the async runtime.
 - Access tokens are HS256 JWTs containing the user ID (`sub`), active player ID (`pid`), issue time, expiry, and a unique token ID.
-- JWTs are stateless. Revocation requires either short lifetimes plus refresh rotation or a server-side denylist; this is a Phase II decision.
+- Access JWTs are stateless and short-lived (`JWT_TTL_SECONDS`, default 1 hour). Sign-in also returns an opaque refresh token (`REFRESH_TTL_SECONDS`, default 30 days) stored only as a SHA-256 hash; `POST /auth/refresh` rotates it, reuse of a rotated token revokes the whole family, and `POST /auth/logout` revokes it. Revocation therefore takes effect within one access-token lifetime (ADR-029).
 - The API enforces a per-IP token bucket (default 20 requests/second, burst 40).
 - Request bodies are limited to 256 KiB.
 - Generic error responses avoid leaking whether a username exists.
@@ -82,7 +82,7 @@ On startup the API and scheduler run embedded migrations, then `ensure_world`. I
 
 ## Determinism and offline accrual
 
-The economy crate computes resource accrual from elapsed time rather than tick-by-tick simulation where possible. This supports offline progression without mutating state every second. Any future real-time battle must be server-authoritative and reconciled against the persistent world state.
+The economy crate computes resource accrual from elapsed time rather than tick-by-tick simulation where possible. This supports offline progression without mutating state every second. Real-time battles are server-authoritative: the deterministic engine `tol-core::realtime` runs them, and results are applied to the persistent world by `conclude_battle`.
 
 ## Deployment
 
@@ -95,11 +95,10 @@ Operational expectations:
 - Terminate TLS at Caddy or an upstream load balancer.
 - Keep `JWT_SECRET` and database credentials in a secret store, not in images or source control.
 
-## Deliberate Phase I limits
+## Current limits
 
-- No gameplay mutation endpoints yet (claims, builds, armies).
-- No WebSocket/real-time transport; Lightyear is pinned but disabled.
-- No refresh tokens or token revocation.
-- No client-server integration in the Bevy client.
+- One scheduler replica: ticks are not leader-elected.
+- Access tokens stay valid until they expire (at most `JWT_TTL_SECONDS`) even after logout; only refresh tokens are revocable.
+- Real-time transport is plain WebSockets (`/live/world`, `/battles/live/ws`); there is no netcode library (Lightyear was removed, ADR-028).
 - Chunk batch radius is capped at 1 to bound response size.
-- Rate limiting uses the peer IP; behind a proxy, configure trusted forwarded headers before relying on it publicly.
+- Rate limiting keys on the client IP (`SmartIpKeyExtractor`, which trusts forwarded headers); only expose the API behind a proxy you control.

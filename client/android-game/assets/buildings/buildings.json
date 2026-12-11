@@ -15,7 +15,10 @@
   "market",
   "house",
   "storehouse",
-  "outpost"
+  "outpost",
+  "barracks",
+  "archery_range",
+  "stable"
  ],
  "buildings": {
   "farm": {
@@ -161,6 +164,69 @@
     "offset": [
      61,
      -51
+    ],
+    "fps": 10
+   }
+  },
+  "barracks": {
+   "cell": [
+    298,
+    226
+   ],
+   "anchor": [
+    143.9,
+    156.2
+   ],
+   "footprint_m": 7.0,
+   "fire": {
+    "frames": 8,
+    "frame_w": 227,
+    "frame_h": 176,
+    "offset": [
+     49,
+     -24
+    ],
+    "fps": 10
+   }
+  },
+  "archery_range": {
+   "cell": [
+    302,
+    220
+   ],
+   "anchor": [
+    148.4,
+    165.8
+   ],
+   "footprint_m": 7.0,
+   "fire": {
+    "frames": 8,
+    "frame_w": 147,
+    "frame_h": 241,
+    "offset": [
+     83,
+     -53
+    ],
+    "fps": 10
+   }
+  },
+  "stable": {
+   "cell": [
+    304,
+    244
+   ],
+   "anchor": [
+    150.5,
+    172.0
+   ],
+   "footprint_m": 7.0,
+   "fire": {
+    "frames": 8,
+    "frame_w": 181,
+    "frame_h": 236,
+    "offset": [
+     89,
+     -29
     ],
     "fps": 10
    }

@@ -4,7 +4,7 @@ A self-hosted, persistent, shared-world strategy game for Android, written in Ru
 
 Players found settlements, claim hexagonal territory, gather resources, build armies, and compete or cooperate on one authoritative world. The world is generated from a seed, stored in PostgreSQL, and served by a Rust backend. The Android client is built with Bevy and GameActivity.
 
-This repository is at the **Phase IV military** stage: players can found a protected settlement, claim hexes, build and upgrade an economy that accrues offline, recruit armies, and fight deterministic battles. Land is organised in three layers: a **permanent homeland** that can be occupied but never taken, **frontier provinces** that are conquered through scouting, siege, occupation and capture, and **kingdoms** that rise and collapse without ever erasing a player's home, culture or property. The world keeps a narrated chronicle. Chat, escrowed alliances, leaderboards and **real-time battles** (instant matchmaking by war, human takeover over WebSocket, deterministic replay) are in. Held refunds, shared vision, joint defence, vassal tribute, kingdom policies, outposts and permanent combat history complete the social layer. The client is next.
+This repository is at the **Phase VII** stage: the full server and a playable Bevy client (desktop and Android). Players found a protected settlement, claim hexes, build and upgrade an economy that accrues offline (with a population that grows toward its housing), train troops in batches through a central queue, merge armies, march and fight deterministic battles, and repair or lose damaged buildings. Land is organised in three layers: a **permanent homeland** that can be occupied but never taken, **frontier provinces** that are conquered through scouting, siege, occupation and capture, and **kingdoms** that rise and collapse without ever erasing a player's home, culture or property. The world keeps a narrated chronicle. Chat, escrowed alliances, leaderboards and **real-time battles** (instant matchmaking by war, human takeover over WebSocket, deterministic replay) are in. Held refunds, shared vision, joint defence, vassal tribute, kingdom policies, outposts and permanent combat history complete the social layer. The client plays all of it, including live battles over WebSocket; sessions use short access tokens with rotating refresh tokens.
 
 ## Stack
 
@@ -155,7 +155,7 @@ DATABASE_URL=postgres://tol:tol_dev_password@localhost:5432/tol cargo test -p to
 ## Documentation
 
 - `docs/ARCHITECTURE.md` — runtime components, data flow, determinism, security
-- `docs/GAME_DESIGN.md` — intended game loop and Phase II scope
+- `docs/GAME_DESIGN.md` — game loop, rules and current scope
 - `docs/API.md` — endpoints, payloads, errors, rate limits
 - `docs/DATABASE.md` — schema, constraints, migration policy
 - `docs/ANDROID_BUILD.md` — toolchain, native build, Gradle, APK

@@ -30,8 +30,9 @@ SRC = "art-src/blender"
 OUT = "client/android-game/assets/buildings"
 STATES = ["foundation", "building", "built", "fire", "broken", "burnt"]
 # index = the server's building kind
-KINDS = ["farm", "lumberyard", "quarry", "market", "house", "storehouse", "outpost"]
-FOOTPRINT_M = {"farm": 7.0, "lumberyard": 6.4, "quarry": 6.4, "market": 6.8, "house": 4.8, "storehouse": 5.6, "outpost": 7.0}
+KINDS = ["farm", "lumberyard", "quarry", "market", "house", "storehouse", "outpost", "barracks", "archery_range", "stable"]
+FOOTPRINT_M = {"farm": 7.0, "lumberyard": 6.4, "quarry": 6.4, "market": 6.8, "house": 4.8, "storehouse": 5.6, "outpost": 7.0,
+               "barracks": 7.0, "archery_range": 7.0, "stable": 7.0}
 RENDER = 768
 RENDER_PX_PER_M = RENDER / 10.6
 PX_PER_M = 30.0
